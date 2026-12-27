@@ -276,7 +276,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     WM_CLOSE => unsafe {
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     },
-                    WM_SIZE if w.0 != SIZE_MINIMIZED as usize => handler.bus.send(Event::Resize),
+                    WM_MOVE | WM_SIZE | WM_SHOWWINDOW => handler.bus.send(Event::Resize),
                     WM_DPICHANGED if l.0 != 0 => unsafe {
                         let r = *(l.0 as *const RECT);
                         let _ = SetWindowPos(

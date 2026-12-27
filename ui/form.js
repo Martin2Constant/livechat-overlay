@@ -4,9 +4,14 @@ const send = data => chrome.webview.postMessage(data);
 const positions = document.querySelectorAll('[data-position]');
 const sliders = [byId('volume'), byId('scale')];
 let revision = 0;
+function showValue(field) {
+    const value = field.value + ' %';
+    byId(field.id + '-value').value = value;
+    field.setAttribute('aria-valuetext', value);
+}
 for (const field of sliders) {
     field.oninput = () => {
-        byId(field.id + '-value').value = field.value + ' %';
+        showValue(field);
         send({ change: { [field.id]: field.valueAsNumber / 100 }, revision: ++revision });
     };
 }
@@ -16,7 +21,7 @@ for (const button of positions) {
 byId('youtube-format').onchange = e => send({ change: { format: e.target.value }, revision: ++revision });
 byId('login').onchange = e => send({ login: e.target.checked });
 byId('reset').onclick = () => send({ change: 'reset', revision: ++revision });
-for (const action of ['preview', 'stop']) byId(action).onclick = () => send(action);
+for (const action of ['preview', 'stop', 'cache']) byId(action).onclick = () => send(action);
 
 chrome.webview.addEventListener('message', ({ data }) => {
     if ('connection' in data) {
@@ -28,21 +33,22 @@ chrome.webview.addEventListener('message', ({ data }) => {
         byId('login').disabled = data.login === null;
     }
     if ('status' in data) {
-        byId('status').textContent = data.status;
+        if (byId('status').textContent !== data.status) byId('status').textContent = data.status;
         byId('status').classList.toggle('error', !!data.error);
     }
     if (!data.settings || data.revision < revision) return;
     const s = data.settings;
     for (const field of sliders) {
         field.value = Math.round(s[field.id] * 100);
-        byId(field.id + '-value').value = field.value + ' %';
+        showValue(field);
     }
     byId('youtube-format').value = s.youtubeFormat;
     for (const button of positions) {
         button.setAttribute('aria-pressed', Number(button.dataset.position) === s.positionIndex);
     }
     const [y, x] = data.corner.split(' ');
-    byId('sample').style.cssText = 'inset:auto;' + y + ':12px;' + x + ':12px;transform-origin:' + data.corner + ';transform:scale(' + s.scale + ')';
-    for (const id of ['controls', 'stop', 'preview', 'reset']) byId(id).disabled = false;
+    byId('sample').style.cssText = 'inset:auto;' + y + ':12px;' + x + ':12px;text-align:' + x +
+        ';transform-origin:' + data.corner + ';transform:scale(' + s.scale + ')';
+    for (const id of ['controls', 'stop', 'preview', 'reset', 'cache']) byId(id).disabled = false;
 });
 send('ready');

@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
 use crate::{
-    Bus, Event, autorun,
+    Bus, Connection, Event, autorun, cache,
     desktop::Desktop,
     media::{self, Chat, Media},
     settings::{Change, Format, Settings},
@@ -66,16 +66,20 @@ pub struct App {
     desktop: Desktop,
     bus: Bus,
     path: PathBuf,
+    cache_marker: PathBuf,
+    clean_at: Option<Instant>,
     settings: Settings,
     revision: u64,
     save_at: Option<Instant>,
     save_error: bool,
-    online: Option<bool>,
+    connection: Connection,
+    token: Option<String>,
     announced: bool,
     test: bool,
     ready: bool,
     id: u64,
     active: bool,
+    message_id: Option<String>,
     short: bool,
     resolving: Option<JoinHandle<()>>,
     expires: Option<Instant>,
@@ -83,8 +87,16 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(bus: Bus, path: PathBuf, cache: PathBuf, test: bool) -> Result<Self> {
+    pub fn new(
+        bus: Bus,
+        path: PathBuf,
+        cache: PathBuf,
+        test: bool,
+        token: Option<String>,
+    ) -> Result<Self> {
         let settings = Settings::load(&path);
+        let cache_marker = cache.with_file_name("cache-cleared");
+        let clean_at = Instant::now() + cache::delay(&cache_marker);
         let desktop = Desktop::new(bus.clone(), test)?;
         let env = webview::environment(&cache)
             .context("Vérifiez l’installation du runtime Microsoft Edge WebView2.")?;
@@ -97,16 +109,20 @@ impl App {
             desktop,
             bus,
             path,
+            cache_marker,
+            clean_at: Some(clean_at),
             save_error: settings.is_err(),
             settings: settings.unwrap_or_default(),
             revision: 0,
             save_at: None,
-            online: None,
+            connection: Connection::Connecting,
+            token,
             announced: false,
             test,
             ready: false,
             id: 0,
             active: false,
+            message_id: None,
             short: false,
             resolving: None,
             expires: Some(Instant::now() + Duration::from_secs(30)),
@@ -122,12 +138,15 @@ impl App {
     }
 
     fn connection(&self) -> Result<()> {
-        let label = match self.online {
-            Some(true) => "Bot connecté",
-            Some(false) => "Reconnexion…",
-            None => "Connexion au bot…",
+        let (label, online) = match self.connection {
+            Connection::Connecting => ("Connexion au bot…", false),
+            Connection::Connected => ("Bot connecté", true),
+            Connection::Discord(true) => ("Discord connecté", true),
+            Connection::Discord(false) => ("Discord hors ligne", false),
+            Connection::Reconnecting => ("Reconnexion au bot…", false),
+            Connection::Unauthorized => ("Accès refusé · Vérifiez LIVECHAT_TOKEN", false),
         };
-        self.config_post(json!({ "connection":label, "online":self.online }))
+        self.config_post(json!({ "connection":label, "online":online }))
     }
 
     fn refresh(&self) -> Result<()> {
@@ -175,7 +194,21 @@ impl App {
                 self.stop()?;
             }
         }
-        Ok(self.save_at.into_iter().chain(self.expires).min())
+        let mut next = self.save_at.into_iter().chain(self.expires).min();
+        if self.ready
+            && !self.active
+            && let Some(due) = self.clean_at
+        {
+            if due <= now {
+                self.clean_at = None;
+                if cache::clear(&self.overlay.core, self.bus.clone()).is_err() {
+                    self.bus.send(Event::CacheCleared(false));
+                }
+            } else {
+                next = Some(next.map_or(due, |t| t.min(due)));
+            }
+        }
+        Ok(next)
     }
 
     fn change(&mut self, change: Change) -> Result<()> {
@@ -253,6 +286,16 @@ impl App {
                 self.stop()?;
                 self.status("Média arrêté.")
             }
+            Some("cache") => {
+                if self.clean_at.is_some() {
+                    self.clean_at = Some(Instant::now());
+                }
+                self.status(if self.active {
+                    "Le cache sera vidé après la lecture."
+                } else {
+                    "Nettoyage du cache…"
+                })
+            }
             _ => {
                 if let Some(enabled) = data["login"].as_bool()
                     && !self.test
@@ -276,6 +319,7 @@ impl App {
         self.id += 1;
         self.desktop.hide_stop();
         self.active = false;
+        self.message_id = None;
         self.short = false;
         self.expires = None;
         self.loading = false;
@@ -286,6 +330,9 @@ impl App {
     }
 
     fn stop(&mut self) -> Result<()> {
+        if !self.ready {
+            return Ok(());
+        }
         self.clear();
         self.overlay.post(json!({"id":self.id,"show":null}))
     }
@@ -312,6 +359,7 @@ impl App {
         self.desktop.show_overlay()?;
         let id = self.id;
         self.active = true;
+        self.message_id = chat.message_id.take();
         let media = chat.media.take();
         self.short = matches!(media, Some(Media::YouTube { portrait: true, .. }));
         self.timer(30, true);
@@ -322,7 +370,7 @@ impl App {
         match media {
             None => self.timer(10, false),
             Some(Media::Invalid) => return self.error("Adresse du média invalide"),
-            Some(source @ (Media::Twitter(_) | Media::TikTok(_))) => {
+            Some(source @ (Media::Twitter(_) | Media::TikTok(_) | Media::Gif(_))) => {
                 let sender = self.bus.clone();
                 self.resolving = Some(tokio::spawn(async move {
                     sender.send(Event::Resolved(id, media::resolve(source).await));
@@ -348,15 +396,14 @@ impl App {
         self.overlay.post(data)
     }
 
-    fn resolved(&mut self, url: Option<String>) -> Result<()> {
+    fn resolved(&mut self, source: Option<Media>) -> Result<()> {
         self.resolving = None;
         self.instagram = None;
-        let Some(url) = url.as_deref().and_then(media::safe_url) else {
-            return self.error("Vidéo introuvable ou accès refusé");
+        let Some(source @ (Media::Video(_) | Media::Image(_))) = source else {
+            return self.error("Média introuvable ou accès refusé");
         };
         self.timer(30, true);
-        self.overlay
-            .post(json!({"id":self.id, "source":Media::Video(url.into())}))
+        self.overlay.post(json!({"id":self.id, "source":source}))
     }
 
     fn player(&mut self, data: Value) -> Result<()> {
@@ -367,7 +414,9 @@ impl App {
             self.desktop.show_overlay()?;
             if !self.test {
                 let sender = self.bus.clone();
-                tokio::spawn(socket::run(move |event| sender.receive(event)));
+                tokio::spawn(socket::run(self.token.take(), move |event| {
+                    sender.receive(event)
+                }));
             }
             return Ok(());
         }
@@ -405,7 +454,7 @@ impl App {
             Event::Action(action) => self.action(action)?,
             Event::Resize => {
                 if let Some(view) = &self.config {
-                    view.resize()?;
+                    view.sync_config()?;
                 }
             }
             Event::Screen => {
@@ -420,10 +469,10 @@ impl App {
             Event::Browser(Page::Instagram(id), value)
                 if id == self.id && self.instagram.is_some() =>
             {
-                self.resolved(value.as_str().map(str::to_owned))?;
+                self.resolved(value.as_str().and_then(media::instagram_video))?;
             }
-            Event::Resolved(id, url) if id == self.id && self.resolving.is_some() => {
-                self.resolved(url)?
+            Event::Resolved(id, source) if id == self.id && self.resolving.is_some() => {
+                self.resolved(source)?
             }
             Event::Failed(Page::Instagram(id)) if id == self.id && self.instagram.is_some() => {
                 self.error("Instagram indisponible")?
@@ -438,15 +487,36 @@ impl App {
             Event::Failed(Page::Overlay) => {
                 anyhow::bail!("Le moteur WebView2 s’est arrêté. Relancez Livechat Overlay.")
             }
+            Event::CacheCleared(ok) => {
+                self.clean_at = Some(Instant::now() + cache::WEEK);
+                if ok {
+                    let _ = std::fs::write(&self.cache_marker, []);
+                    self.status("Cache des médias vidé.")?;
+                } else {
+                    self.config_post(
+                        json!({"error":true,"status":"Nettoyage du cache indisponible."}),
+                    )?;
+                }
+            }
             Event::Message => {
                 if let Some(chat) = self.bus.latest() {
                     self.show(chat)?;
                 }
             }
-            Event::Connection(online) => {
-                self.online = Some(online);
+            Event::Delete(id) => {
+                if self.message_id.as_deref() == Some(&id) {
+                    self.stop()?;
+                }
+            }
+            Event::Connection(state) => {
+                let previous = self.connection;
+                self.connection = state;
                 self.connection()?;
-                if online && !self.announced {
+                if state == Connection::Unauthorized && previous != state {
+                    self.overlay
+                        .post(json!({"osd":"ACCÈS REFUSÉ · VÉRIFIEZ LIVECHAT_TOKEN"}))?;
+                }
+                if state == Connection::Connected && !self.announced {
                     self.announced = true;
                     if !self.active && self.expires.is_none() {
                         self.notice("SYSTÈME", "Overlay Livechat actif !", 5)?;

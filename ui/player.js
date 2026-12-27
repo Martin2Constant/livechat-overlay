@@ -17,7 +17,7 @@ window.addEventListener('resize', bounds);
 
 function clear() {
     clearInterval(captions);
-    player?.destroy();
+    try { player?.destroy(); } catch { /* L’iframe peut avoir été fermée par le lecteur. */ }
     player = null;
     const video = media.querySelector('video');
     if (video) {
@@ -93,6 +93,7 @@ async function play(source, token) {
         video.onerror = fail;
         video.onended = () => report('ended');
         video.onplaying = () => report('playing');
+        video.onpause = () => { if (!video.ended) report('waiting'); };
         video.onwaiting = () => report('waiting');
         video.onstalled = () => { if (video.readyState < 3) report('waiting'); };
         video.src = source.Video;
@@ -109,6 +110,11 @@ async function play(source, token) {
 }
 
 chrome.webview.addEventListener('message', ({ data }) => {
+    if ('show' in data) {
+        id = data.id;
+        clear();
+        if (!data.show) return;
+    }
     if (data.settings) {
         volume = data.settings.volume;
         const [y, x] = data.corner.split(' ');
@@ -118,7 +124,10 @@ chrome.webview.addEventListener('message', ({ data }) => {
         media.style.cssText = '--ratio:' + data.ratio + ';--min:' + data.min + 'px;--max:' + data.max + 'px';
         const video = media.querySelector('video');
         if (video) video.volume = volume;
-        player?.setVolume?.(Math.round(volume * 100));
+        if (player) {
+            try { player.setVolume?.(Math.round(volume * 100)); }
+            catch { send({ id, event: 'error' }); }
+        }
         bounds();
     }
     if (data.osd) {
@@ -129,10 +138,7 @@ chrome.webview.addEventListener('message', ({ data }) => {
         clearTimeout(osdTimer);
         osdTimer = setTimeout(() => osd.hidden = true, 2000);
     }
-    if ('show' in data) {
-        id = data.id;
-        clear();
-        if (!data.show) return;
+    if (data.show) {
         byId('name').textContent = data.show.author;
         byId('text').textContent = data.show.text;
         if (data.show.avatar) {

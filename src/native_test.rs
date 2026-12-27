@@ -83,9 +83,7 @@ fn capture(view: &View, file: &str) -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "Bureau Windows interactif et WebView2"]
-fn desktop_smoke() -> Result<()> {
+fn desktop() -> Result<(App, mpsc::Receiver<Event>)> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -95,7 +93,16 @@ fn desktop_smoke() -> Result<()> {
     let path = dir.join("settings.json");
     std::fs::create_dir_all(&dir)?;
     std::fs::write(&path, "{}")?;
-    let mut app = App::new(bus, path.clone(), dir.join("cache"), true)?;
+    let mut app = App::new(bus, path, dir.join("cache"), true, None)?;
+    app.action(Action::Stop)?;
+    assert!(app.expires.is_some());
+    Ok((app, rx))
+}
+
+#[test]
+#[ignore = "Bureau Windows visible sans écran de veille ni fenêtre couvrant la mire"]
+fn desktop_transparency() -> Result<()> {
+    let (mut app, rx) = desktop()?;
     // Une mire opaque sous la vue permet de vérifier transparence et clics sans capturer le bureau.
     let marker = unsafe {
         CreateWindowExW(
@@ -113,8 +120,18 @@ fn desktop_smoke() -> Result<()> {
             None,
         )?
     };
+    let marker_state = || unsafe {
+        let target = WindowFromPoint(POINT { x: 50, y: 50 });
+        let mut class = [0u16; 128];
+        let len = GetClassNameW(target, &mut class) as usize;
+        format!(
+            "Mire de transparence, couleur {:x}, fenêtre sous le point {}",
+            pixel(50, 50),
+            String::from_utf16_lossy(&class[..len])
+        )
+    };
     until(&mut app, &rx, |a| a.ready).context("Démarrage")?;
-    until(&mut app, &rx, |_| pixel(50, 50) == 0xffffff).context("Fond transparent")?;
+    until(&mut app, &rx, |_| pixel(50, 50) == 0xffffff).with_context(marker_state)?;
     eval(
         &app.overlay,
         "document.body.append(document.createElement('div')); document.body.lastChild.style.cssText='position:absolute;width:60px;height:60px;background:red'",
@@ -129,6 +146,27 @@ fn desktop_smoke() -> Result<()> {
     unsafe {
         DestroyWindow(marker)?;
     }
+    app.show(media::parse(r#"{"type":"play_media","text":"Test","author":"Alice"}"#).unwrap())?;
+    for corner in [CORNERS[1], CORNERS[2], CORNERS[3], CORNERS[0]] {
+        app.action(Action::Position)?;
+        until(&mut app, &rx, |a| {
+            let xy = eval(&a.overlay, "((r) => [(r.right+8)*devicePixelRatio,(r.top+r.height/2-16)*devicePixelRatio, widget.style.getPropertyValue('--corner')])(author.getBoundingClientRect())").unwrap();
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(a.desktop.stop,&mut r).unwrap(); }
+            let center = POINT { x:(r.left+r.right)/2, y:(r.top+r.bottom)/2 };
+            xy[2] == corner && (xy[0].as_f64().unwrap()-f64::from(r.left)).abs()<=1.
+                && (xy[1].as_f64().unwrap()-f64::from(r.top)).abs()<=1.
+                && unsafe { WindowFromPoint(center) } == a.desktop.stop
+        }).context("Alignement de la croix")?;
+    }
+    app.stop()
+}
+
+#[test]
+#[ignore = "Bureau Windows interactif et WebView2"]
+fn desktop_smoke() -> Result<()> {
+    let (mut app, rx) = desktop()?;
+    until(&mut app, &rx, |a| a.ready).context("Démarrage")?;
     app.action(Action::Settings)?;
     until(&mut app, &rx, |a| {
         eval(a.config.as_ref().unwrap(), "!byId('controls').disabled").unwrap() == true
@@ -145,6 +183,21 @@ fn desktop_smoke() -> Result<()> {
         "target/test-profile/configuration.png",
     )?;
     assert!(bounds[1].as_i64().unwrap() < 720 || bounds[2].as_i64() <= bounds[1].as_i64());
+    app.change(Change::Scale(1.5))?;
+    until(&mut app, &rx, |a| {
+        form(
+            a,
+            r#"(() => {
+            const s = byId('sample').getBoundingClientRect();
+            const m = document.querySelector('.monitor').getBoundingClientRect();
+            return byId('scale').getAttribute('aria-valuetext') === '150 %' &&
+                s.left >= m.left && s.top >= m.top && s.right <= m.right && s.bottom <= m.bottom;
+        })()"#,
+        )
+        .unwrap()
+            == true
+    })
+    .context("Aperçu à 150 %")?;
     form(
         &app,
         r#"
@@ -159,7 +212,7 @@ fn desktop_smoke() -> Result<()> {
         a.settings.position_index == 2 && a.save_at.is_none()
     })
     .context("Sauvegarde")?;
-    let settings = Settings::load(&path)?;
+    let settings = Settings::load(&app.path)?;
     assert_eq!(
         (
             settings.volume,
@@ -178,7 +231,27 @@ fn desktop_smoke() -> Result<()> {
         eval(&a.overlay, "byId('name').textContent").unwrap() == "APERÇU · LIVECHAT"
     })?;
     assert!(!unsafe { IsWindowVisible(app.desktop.stop) }.as_bool());
-    app.handle(Event::Connection(true))?;
+    for (state, label, online) in [
+        (Connection::Connected, "Bot connecté", true),
+        (Connection::Discord(false), "Discord hors ligne", false),
+        (Connection::Discord(true), "Discord connecté", true),
+        (Connection::Reconnecting, "Reconnexion au bot…", false),
+        (
+            Connection::Unauthorized,
+            "Accès refusé · Vérifiez LIVECHAT_TOKEN",
+            false,
+        ),
+    ] {
+        app.handle(Event::Connection(state))?;
+        until(&mut app, &rx, |a| {
+            form(
+                a,
+                "[byId('connection').textContent,byId('connection').classList.contains('online')]",
+            )
+            .unwrap()
+                == json!([label, online])
+        })?;
+    }
     assert_eq!(
         eval(&app.overlay, "byId('name').textContent")?,
         "APERÇU · LIVECHAT"
@@ -189,6 +262,14 @@ fn desktop_smoke() -> Result<()> {
         SendMessageW(app.desktop.config, WM_CLOSE, None, None);
     }
     assert!(!unsafe { IsWindowVisible(app.desktop.config) }.as_bool());
+    until(&mut app, &rx, |a| {
+        form(a, "document.hidden").unwrap() == true
+    })?;
+    app.action(Action::Settings)?;
+    until(&mut app, &rx, |a| {
+        form(a, "document.hidden").unwrap() == false
+    })?;
+    app.desktop.hide_settings();
 
     app.bus.receive(socket::Event::Message(
         r#"{"type":"play_media","text":"<b>texte</b>","author":"Alice"}"#.into(),
@@ -200,18 +281,6 @@ fn desktop_smoke() -> Result<()> {
         eval(&app.overlay, "byId('text').innerHTML")?,
         "&lt;b&gt;texte&lt;/b&gt;"
     );
-    for corner in [CORNERS[1], CORNERS[2], CORNERS[3], CORNERS[0]] {
-        app.action(Action::Position)?;
-        until(&mut app, &rx, |a| {
-            let xy = eval(&a.overlay, "((r) => [(r.right+8)*devicePixelRatio,(r.top+r.height/2-16)*devicePixelRatio, widget.style.getPropertyValue('--corner')])(author.getBoundingClientRect())").unwrap();
-            let mut r = RECT::default();
-            unsafe { GetWindowRect(a.desktop.stop,&mut r).unwrap(); }
-            let center = POINT { x:(r.left+r.right)/2, y:(r.top+r.bottom)/2 };
-            xy[2] == corner && (xy[0].as_f64().unwrap()-f64::from(r.left)).abs()<=1.
-                && (xy[1].as_f64().unwrap()-f64::from(r.top)).abs()<=1.
-                && unsafe { WindowFromPoint(center) } == a.desktop.stop
-        }).context("Alignement de la croix")?;
-    }
     unsafe {
         SendMessageW(app.desktop.stop, WM_LBUTTONUP, None, None);
     }
@@ -231,6 +300,7 @@ fn desktop_smoke() -> Result<()> {
     app.tick()?;
     assert!(!app.active);
     app.show(Chat {
+        message_id: Some("345".into()),
         author: "Test".into(),
         text: String::new(),
         avatar: None,
@@ -238,6 +308,24 @@ fn desktop_smoke() -> Result<()> {
     })?;
     until(&mut app, &rx, |a| !a.loading && a.active).context("Image")?;
     assert_eq!(eval(&app.overlay, "media.firstChild.naturalWidth")?, 256);
+    form(&app, "byId('cache').click()")?;
+    until(&mut app, &rx, |a| {
+        a.clean_at.is_some_and(|t| t <= Instant::now())
+    })?;
+    assert!(app.active);
+    app.handle(Event::Delete("123".into()))?;
+    assert!(app.active);
+    app.bus.receive(socket::Event::Message(
+        r#"{"type":"delete_media","messageId":"345"}"#.into(),
+    ));
+    until(&mut app, &rx, |a| {
+        !a.active && eval(&a.overlay, "widget.hidden").unwrap() == true
+    })?;
+    until(&mut app, &rx, |a| {
+        a.cache_marker.is_file()
+            && form(a, "byId('status').textContent").unwrap() == "Cache des médias vidé."
+    })
+    .context("Nettoyage différé du cache")?;
     youtube(&mut app, &rx)?;
     app.flush()?;
     Ok(())
@@ -346,6 +434,29 @@ async fn youtube_playback() -> Result<()> {
     web_playback(&url)
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Accès public à Tenor, Giphy et GIFDB et WebView2"]
+async fn gif_playback() -> Result<()> {
+    let mut failures = Vec::new();
+    for (name, url) in [
+        (
+            "Tenor",
+            "https://tenor.com/fr/view/the-rock-stare-thinking-gif-5680807550909397990",
+        ),
+        ("Giphy", "https://giphy.com/gifs/confused-YsTs5ltWtEhnq"),
+        (
+            "GIFDB",
+            "https://gifdb.com/gif/happy-wednesday-cat-wrapped-in-striped-blanket-04foa6sl3dvu1am0.html",
+        ),
+    ] {
+        if let Err(e) = web_playback(url) {
+            failures.push(format!("{name} · {e}"));
+        }
+    }
+    anyhow::ensure!(failures.is_empty(), "{}", failures.join(", "));
+    Ok(())
+}
+
 fn web_playback(url: &str) -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -353,7 +464,13 @@ fn web_playback(url: &str) -> Result<()> {
     }
     let (bus, rx) = Bus::new();
     let dir = PathBuf::from("target").canonicalize()?.join("test-web");
-    let mut app = App::new(bus, dir.join("settings.json"), dir.join("cache"), true)?;
+    let mut app = App::new(
+        bus,
+        dir.join("settings.json"),
+        dir.join("cache"),
+        true,
+        None,
+    )?;
     app.settings = Settings::default();
     unsafe {
         app.overlay
@@ -365,7 +482,10 @@ fn web_playback(url: &str) -> Result<()> {
     until(&mut app, &rx, |a| a.ready)?;
     let raw = json!({"type":"play_media","url":url,"author":"Test"}).to_string();
     let chat = media::parse(&raw).unwrap();
-    let playing = if matches!(chat.media, Some(Media::YouTube { .. })) {
+    let gif = matches!(chat.media, Some(Media::Gif(_)));
+    let playing = if gif {
+        "media.querySelector('img')?.naturalWidth > 0"
+    } else if matches!(chat.media, Some(Media::YouTube { .. })) {
         "player?.getPlayerState?.() === 1 && player.getCurrentTime() > 0.3 && new URL(player.getIframe().src).hostname === 'www.youtube-nocookie.com'"
     } else {
         "((v)=>!!v && !v.paused && v.videoWidth > 0 && v.currentTime > 0.3)(media.querySelector('video'))"
@@ -381,6 +501,16 @@ fn web_playback(url: &str) -> Result<()> {
         }
         app.tick()?;
         if !app.loading && app.active && eval(&app.overlay, playing)? == true {
+            if gif {
+                println!(
+                    "GIF chargé, dimensions {}",
+                    eval(
+                        &app.overlay,
+                        "[media.firstChild.naturalWidth, media.firstChild.naturalHeight]"
+                    )?
+                );
+                return app.stop();
+            }
             let clock =
                 "player ? player.getCurrentTime() : media.querySelector('video')?.currentTime";
             let first = eval(&app.overlay, clock)?
@@ -402,6 +532,12 @@ fn web_playback(url: &str) -> Result<()> {
                     .is_some_and(|t| t > first + 0.5)
             })
             .context("La lecture doit continuer après le changement de volume")?;
+            if eval(&app.overlay, "!!media.querySelector('video')")? == true {
+                eval(&app.overlay, "media.querySelector('video').pause()")?;
+                until(&mut app, &rx, |a| a.loading && a.expires.is_some())?;
+                eval(&app.overlay, "media.querySelector('video').play()")?;
+                until(&mut app, &rx, |a| !a.loading && a.expires.is_none())?;
+            }
             println!("Lecture confirmée, volume 90 %, vidéo en progression");
             return app.stop();
         }
@@ -411,4 +547,84 @@ fn web_playback(url: &str) -> Result<()> {
         "Échec de lecture {}",
         eval(&app.overlay, "byId('text').textContent")?
     )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Intégration facultative avec le dépôt du bot, LIVECHAT_BOT_DIR et Node.js"]
+async fn livechat_relay() -> Result<()> {
+    use futures_util::StreamExt;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+    };
+    use tokio_tungstenite::tungstenite::http::StatusCode;
+
+    let dir =
+        std::env::var_os("LIVECHAT_BOT_DIR").context("LIVECHAT_BOT_DIR est requis pour ce test")?;
+    let mut node = Command::new("node")
+        .current_dir(dir)
+        .env_remove("DISCORD_TOKEN").env_remove("LIVECHAT_TOKEN")
+        .stdin(Stdio::piped()).stdout(Stdio::piped())
+        .args(["-e", r#"
+            const {createRelay} = require('./index');
+            const client = new (require('node:events').EventEmitter)();
+            const relay = createRelay(client, {token:'test-secret'});
+            const msg = {channelId:'45',guildId:'67',channel:{name:'livechat'},
+                author:{bot:false,displayName:'Élodie',displayAvatarURL:()=>null},
+                attachments:new Map(),reply:async()=>{}};
+            setTimeout(()=>process.exit(1), 20000).unref();
+            relay.listen(0,'127.0.0.1').then(({port})=>console.log(port));
+            process.stdin.once('data',()=>{
+                client.emit('clientReady');
+                client.emit('messageCreate',{...msg,id:'123',content:'!livechat Salut 👋'});
+                client.emit('messageDelete',{id:'123'});
+                client.emit('messageCreate',{...msg,id:'124',content:'Regarde https://youtu.be/M7lc1UVf-VE?t=30 ici'});
+                client.emit('messageCreate',{...msg,id:'125',content:'!livechat Pièce jointe',
+                    attachments:new Map([['1',{url:'https://example.org/movie',contentType:'video/mp4'}]])});
+                client.emit('shardDisconnect');
+            });
+            process.stdin.on('end',()=>relay.close());
+        "#]).spawn()?;
+    let mut line = String::new();
+    BufReader::new(node.stdout.take().unwrap()).read_line(&mut line)?;
+    let url = format!("ws://127.0.0.1:{}", line.trim().parse::<u16>()?);
+    let refused = socket::connect(&url, None).await.unwrap_err();
+    assert_eq!(
+        refused.downcast_ref::<StatusCode>(),
+        Some(&StatusCode::UNAUTHORIZED)
+    );
+    let mut ws = socket::connect(&url, Some("test-secret")).await?;
+    node.stdin.as_mut().unwrap().write_all(b"go\n")?;
+    let (bus, rx) = Bus::new();
+    for i in 0..7 {
+        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await?
+            .context("Relais interrompu")??;
+        bus.receive(socket::Event::Message(frame.into_text()?.to_string()));
+        match (i, rx.try_recv()?) {
+            (0 | 6, Event::Connection(Connection::Discord(false)))
+            | (1, Event::Connection(Connection::Discord(true))) => (),
+            (2, Event::Message) => {
+                let chat = bus.latest().unwrap();
+                assert_eq!(chat.message_id.as_deref(), Some("123"));
+                assert_eq!(
+                    (chat.author.as_str(), chat.text.as_str()),
+                    ("Élodie", "Salut 👋")
+                );
+            }
+            (3, Event::Delete(id)) => assert_eq!(id, "123"),
+            (4, Event::Message) => {
+                let chat = bus.latest().unwrap();
+                assert_eq!(chat.text, "Regarde ici");
+                assert!(matches!(chat.media, Some(Media::YouTube { start: 30, .. })));
+            }
+            (5, Event::Message) => {
+                assert!(matches!(bus.latest().unwrap().media, Some(Media::Video(_))))
+            }
+            _ => anyhow::bail!("Événement du bot inattendu à l’index {i}"),
+        }
+    }
+    ws.close(None).await?;
+    anyhow::ensure!(node.wait()?.success(), "Échec de l’arrêt du relais local");
+    Ok(())
 }

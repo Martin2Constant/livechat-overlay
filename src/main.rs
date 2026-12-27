@@ -2,6 +2,7 @@
 
 mod app;
 mod autorun;
+mod cache;
 mod desktop;
 mod media;
 mod settings;
@@ -31,15 +32,26 @@ use app::App;
 use tray::Action;
 use webview::Page;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Connection {
+    Connecting,
+    Connected,
+    Discord(bool),
+    Reconnecting,
+    Unauthorized,
+}
+
 enum Event {
     Action(Action),
     Resize,
     Screen,
     Browser(Page, Value),
     Failed(Page),
-    Connection(bool),
+    CacheCleared(bool),
+    Connection(Connection),
     Message,
-    Resolved(u64, Option<String>),
+    Delete(String),
+    Resolved(u64, Option<media::Media>),
 }
 
 #[derive(Clone)]
@@ -72,19 +84,44 @@ impl Bus {
 
     fn receive(&self, event: socket::Event) {
         match event {
-            socket::Event::Connected => self.send(Event::Connection(true)),
-            socket::Event::Disconnected => self.send(Event::Connection(false)),
+            socket::Event::Connected => self.send(Event::Connection(Connection::Connected)),
+            socket::Event::Disconnected => self.send(Event::Connection(Connection::Reconnecting)),
+            socket::Event::Unauthorized => self.send(Event::Connection(Connection::Unauthorized)),
             socket::Event::Message(raw) => {
-                // Un seul message en attente, même si le bot envoie une rafale pendant le rendu.
-                if let Some(chat) = media::parse(&raw)
-                    && self
-                        .pending
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .replace(chat)
-                        .is_none()
-                {
-                    self.send(Event::Message);
+                let Ok(data) = serde_json::from_str::<Value>(&raw) else {
+                    return;
+                };
+                match data["type"].as_str() {
+                    Some("bot_status") => {
+                        if let Some(online) = data["online"].as_bool() {
+                            self.send(Event::Connection(Connection::Discord(online)));
+                        }
+                    }
+                    Some("delete_media") => {
+                        if let Some(id) = media::message_id(&data) {
+                            let mut pending =
+                                self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                            if pending.as_ref().and_then(|chat| chat.message_id.as_deref())
+                                == Some(id)
+                            {
+                                pending.take();
+                            }
+                            self.send(Event::Delete(id.to_owned()));
+                        }
+                    }
+                    _ => {
+                        // Un seul message en attente, même pendant une rafale.
+                        if let Some(chat) = media::parse_value(&data)
+                            && self
+                                .pending
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .replace(chat)
+                                .is_none()
+                        {
+                            self.send(Event::Message);
+                        }
+                    }
                 }
             }
         }
@@ -112,6 +149,25 @@ fn bursts_keep_only_the_last_valid_message() {
     assert_eq!(bus.latest().unwrap().text, "new");
 }
 
+#[test]
+fn bot_control_messages_are_typed_and_cancel_pending_media() {
+    let (bus, rx) = Bus::new();
+    let receive = |json: &str| bus.receive(socket::Event::Message(json.into()));
+    receive(r#"{"type":"bot_status","online":"false"}"#);
+    receive(r#"{"type":"delete_media","messageId":123}"#);
+    assert!(rx.try_recv().is_err());
+    receive(r#"{"type":"bot_status","online":false}"#);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Connection(Connection::Discord(false)))
+    ));
+    receive(r#"{"type":"play_media","text":"effacé","messageId":"123"}"#);
+    receive(r#"{"type":"delete_media","messageId":"123"}"#);
+    assert!(matches!(rx.try_recv(), Ok(Event::Message)));
+    assert!(bus.latest().is_none());
+    assert!(matches!(rx.try_recv(), Ok(Event::Delete(id)) if id == "123"));
+}
+
 fn pump(deadline: Option<Instant>) -> Result<bool> {
     let ms = deadline.map_or(INFINITE, |t| {
         t.saturating_duration_since(Instant::now()).as_millis() as u32
@@ -132,7 +188,8 @@ fn pump(deadline: Option<Instant>) -> Result<bool> {
     Ok(true)
 }
 
-fn run() -> Result<()> {
+#[tokio::main(worker_threads = 2)]
+async fn run(token: Option<String>) -> Result<()> {
     let _instance = unsafe {
         let mutex = CreateMutexW(None, false, w!("Local\\LivechatOverlay.Desktop"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -157,6 +214,7 @@ fn run() -> Result<()> {
         folder("APPDATA")?.join("settings.json"),
         folder("LOCALAPPDATA")?.join("WebView2"),
         false,
+        token,
     )?;
     loop {
         let mut count = 0;
@@ -178,9 +236,11 @@ fn run() -> Result<()> {
     }
 }
 
-#[tokio::main(worker_threads = 2)]
-async fn main() {
-    if let Err(error) = run() {
+fn main() {
+    let token = env::var_os("LIVECHAT_TOKEN").map(|v| v.to_string_lossy().into_owned());
+    // Avant tout thread ou processus WebView2, retirer le secret de l’environnement hérité.
+    unsafe { env::remove_var("LIVECHAT_TOKEN") };
+    if let Err(error) = run(token) {
         let text = format!("{error:#}");
         eprintln!("{text}");
         unsafe {

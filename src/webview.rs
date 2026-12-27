@@ -6,16 +6,20 @@ use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
     Win32::{
         Foundation::{HWND, RECT},
-        UI::{Shell::SHCreateMemStream, WindowsAndMessaging::GetClientRect},
+        UI::{
+            Shell::SHCreateMemStream,
+            WindowsAndMessaging::{GetClientRect, IsIconic, IsWindowVisible},
+        },
     },
     core::{HSTRING, Interface, PCWSTR, PWSTR, w},
 };
 
-use crate::{Bus, Event};
+use crate::{Bus, Event, media};
 
 // WebView2 intercepte cette origine en mémoire. Aucun port n'est ouvert sur la machine.
 pub const ORIGIN: &str = "https://com.github.martin2constant.livechat-overlay/";
-const HEADERS: &str = "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nContent-Security-Policy: default-src 'none'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'unsafe-inline'; img-src http: https:; media-src http: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src https://www.youtube.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n";
+const HEADERS: &str = "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'self'";
+const PLAYER_POLICY: &str = " https://www.youtube.com https://s.ytimg.com; img-src http: https:; media-src http: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src https://www.youtube.com";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page {
@@ -39,6 +43,10 @@ fn asset(page: Page, uri: &str) -> Option<(&'static str, &'static [u8])> {
 }
 
 pub fn environment(folder: &Path) -> Result<ICoreWebView2Environment> {
+    anyhow::ensure!(
+        std::env::var_os("LIVECHAT_TOKEN").is_none(),
+        "Retirez LIVECHAT_TOKEN de l’environnement du processus de test avant de lancer WebView2."
+    );
     let options: ICoreWebView2EnvironmentOptions = CoreWebView2EnvironmentOptions::default().into();
     let (tx, rx) = mpsc::channel();
     unsafe {
@@ -249,10 +257,12 @@ impl View {
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
             )?;
             if page == Page::Overlay {
-                self.core.AddWebResourceRequestedFilter(
-                    w!("https://video.twimg.com/*"),
+                for kind in [
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
-                )?;
+                ] {
+                    self.core.AddWebResourceRequestedFilter(w!("*"), kind)?;
+                }
             }
             self.core.add_WebResourceRequested(
                 &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
@@ -261,17 +271,29 @@ impl View {
                     let mut uri = PWSTR::null();
                     request.Uri(&mut uri)?;
                     let uri = take_pwstr(uri);
-                    if uri.starts_with("https://video.twimg.com/") {
-                        // WebView2 rétablit le Referer après RemoveHeader, ce qui provoque un 403.
-                        request.Headers()?.SetHeader(w!("Referer"), w!(""))?;
+                    if !uri.starts_with(ORIGIN)
+                        && (uri.starts_with("blob:")
+                            || uri.starts_with("data:")
+                            || media::safe_url(&uri).is_some())
+                    {
+                        if uri.starts_with("https://video.twimg.com/") {
+                            // WebView2 rétablit le Referer après RemoveHeader, ce qui provoque un 403.
+                            request.Headers()?.SetHeader(w!("Referer"), w!(""))?;
+                        }
                         return Ok(());
                     }
                     let (status, reason, mime, body) = match asset(page, &uri) {
                         Some((mime, bytes)) => (200, w!("OK"), mime, bytes),
                         None => (404, w!("Not Found"), "text/plain", &b""[..]),
                     };
-                    let headers =
-                        HSTRING::from(format!("Content-Type: {mime}; charset=utf-8\r\n{HEADERS}"));
+                    let policy = if page == Page::Overlay {
+                        PLAYER_POLICY
+                    } else {
+                        ""
+                    };
+                    let headers = HSTRING::from(format!(
+                        "Content-Type: {mime}; charset=utf-8\r\n{HEADERS}{policy}\r\n"
+                    ));
                     let stream = SHCreateMemStream(Some(body));
                     let response =
                         env.CreateWebResourceResponse(stream.as_ref(), status, reason, &headers)?;
@@ -284,9 +306,23 @@ impl View {
     }
 
     pub fn focus(&self) -> Result<()> {
+        self.sync_config()?;
         unsafe {
             self.controller
                 .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+        }
+        Ok(())
+    }
+
+    pub fn sync_config(&self) -> Result<()> {
+        unsafe {
+            let visible =
+                IsWindowVisible(self.window).as_bool() && !IsIconic(self.window).as_bool();
+            self.controller.SetIsVisible(visible)?;
+            if visible {
+                self.controller.NotifyParentWindowPositionChanged()?;
+                self.resize()?;
+            }
         }
         Ok(())
     }
