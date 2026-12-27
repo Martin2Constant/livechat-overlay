@@ -8,6 +8,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+const STARTUP_DECIDED: &str = "startupDecided";
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Format {
@@ -58,6 +60,35 @@ pub fn allows_startup_migration(path: &Path) -> bool {
     read(path).is_ok_and(|data| data.get("openAtLogin").is_none_or(|v| v == true))
 }
 
+/// Vrai une seule fois, pour ne jamais réactiver une option que l’utilisateur a décochée.
+pub fn claim_default_startup(path: &Path) -> Result<bool> {
+    let mut data = read(path)?;
+    if data.contains_key(STARTUP_DECIDED) {
+        return Ok(false);
+    }
+    // L’ancienne version enregistrait déjà un refus dans openAtLogin.
+    let wanted = data.get("openAtLogin").is_none_or(|v| v == true);
+    data.insert(STARTUP_DECIDED.into(), true.into());
+    write(path, &data)?;
+    Ok(wanted)
+}
+
+fn write(path: &Path, data: &Map<String, Value>) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(data)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_added_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&temp)?;
+    let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = result.and_then(|_| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(temp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
 impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
         let data = Value::Object(read(path)?);
@@ -99,19 +130,7 @@ impl Settings {
             unreachable!()
         };
         data.extend(fields);
-        let bytes = serde_json::to_vec_pretty(&data)?;
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let temp = path.with_added_extension(format!("{}.tmp", std::process::id()));
-        let mut file = fs::File::create_new(&temp)?;
-        let result = file.write_all(&bytes).and_then(|_| file.sync_all());
-        drop(file);
-        if let Err(e) = result.and_then(|_| fs::rename(&temp, path)) {
-            let _ = fs::remove_file(temp);
-            return Err(e.into());
-        }
-        Ok(())
+        write(path, &data)
     }
 }
 
@@ -147,6 +166,32 @@ mod tests {
         assert!(serde_json::from_value::<Change>(json!({"format":"wide"})).is_err());
         assert!(settings.apply(serde_json::from_value(json!("reset")).unwrap()));
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn default_startup_is_claimed_once() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("livechat-claim-{}.json", std::process::id()));
+        for (before, wanted) in [
+            (None, true),
+            (Some(r#"{"openAtLogin":true,"volume":0.5}"#), true),
+            (Some(r#"{"openAtLogin":false,"volume":0.5}"#), false),
+        ] {
+            if let Some(json) = before {
+                fs::write(&path, json)?;
+            }
+            assert_eq!(claim_default_startup(&path)?, wanted);
+            let mut settings = Settings::load(&path)?;
+            assert_eq!(settings.volume, if before.is_some() { 0.5 } else { 1.0 });
+            settings.apply(Change::Reset);
+            settings.save(&path)?;
+            assert!(!claim_default_startup(&path)?);
+            fs::remove_file(&path)?;
+        }
+        fs::write(&path, "{")?;
+        assert!(claim_default_startup(&path).is_err());
+        assert_eq!(fs::read_to_string(&path)?, "{");
+        fs::remove_file(path)?;
+        Ok(())
     }
 
     #[test]

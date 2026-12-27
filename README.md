@@ -19,6 +19,10 @@ L’application est portable. Si vous avez déjà `livechat-overlay.exe`, passez
 
 La fermeture de la configuration laisse l’overlay actif. Pour arrêter le contenu, cliquez sur la croix ou appuyez sur **Ctrl + Alt + X**. Pour fermer l’application, faites un clic droit sur l’icône et choisissez **Quitter**.
 
+### Démarrage avec Windows
+
+Au premier lancement, l’application s’inscrit au démarrage de Windows. Pour l’éviter, décochez **Lancer à l’ouverture de session Windows** dans la configuration. Ce choix est définitif, l’application ne réactive jamais l’option d’elle-même. Un refus déjà enregistré dans l’ancienne version ou dans les applications de démarrage de Windows est respecté.
+
 ### Passage depuis la version Electron
 
 Fermez l’ancienne version avant de lancer celle-ci, sinon les deux clients peuvent recevoir le même message et se disputer les raccourcis. Les réglages existants sont relus dans `%APPDATA%\livechat-overlay\settings.json`. Les changements s’appliquent en direct et sont enregistrés après une courte pause. Un fichier JSON illisible est préservé. En cas d’erreur persistante, sauvegardez ce fichier et corrigez-le ou renommez-le, application fermée.

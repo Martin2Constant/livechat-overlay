@@ -558,6 +558,8 @@ impl App {
                 if !cfg!(debug_assertions) {
                     if autorun::migrate(&self.path).is_err() {
                         self.post(json!({"osd":"ÉCHEC DU TRANSFERT DU DÉMARRAGE WINDOWS"}))?;
+                    } else if autorun::enable_by_default(&self.path).is_err() {
+                        self.post(json!({"osd":"DÉMARRAGE AVEC WINDOWS NON ACTIVÉ"}))?;
                     }
                     if self.config.is_some() {
                         self.login_state()?;

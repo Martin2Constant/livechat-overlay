@@ -146,6 +146,24 @@ fn transfer(run: PCWSTR, approval: PCWSTR, exe: &Path, settings: &Path) -> Resul
     Ok(())
 }
 
+/// Active le démarrage au tout premier lancement. L’utilisateur peut ensuite le décocher.
+pub fn enable_by_default(settings: &Path) -> Result<()> {
+    first_launch(RUN, APPROVED, &current_exe()?, settings)
+}
+
+fn first_launch(run: PCWSTR, approval: PCWSTR, exe: &Path, settings: &Path) -> Result<()> {
+    if !crate::settings::claim_default_startup(settings)? {
+        return Ok(());
+    }
+    // Un ancien Livechat encore inscrit ici a été désactivé dans Windows, voir transfer().
+    let refused =
+        read(run, ELECTRON)?.is_some_and(|old| is_livechat(&old)) && !approved(approval, ELECTRON);
+    if refused || !approved(approval, NAME) || read(run, NAME)?.is_some() {
+        return Ok(());
+    }
+    write(run, NAME, &command(exe))
+}
+
 pub fn enabled() -> Result<bool> {
     Ok(read(RUN, NAME)? == Some(command(&current_exe()?)) && approved(APPROVED, NAME))
 }
@@ -158,6 +176,106 @@ pub fn set(enable: bool) -> Result<()> {
         // Une autre copie portable a pu reprendre cette entrée entre-temps.
         unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME).ok()? };
     }
+    Ok(())
+}
+
+// Clés volatiles indépendantes, hors des emplacements de démarrage Windows.
+#[cfg(test)]
+struct TempKey(windows::core::HSTRING);
+
+#[cfg(test)]
+impl TempKey {
+    fn new(suffix: &str) -> Result<Self> {
+        let path = windows::core::HSTRING::from(format!(
+            r"Software\LivechatTest-{}-{suffix}",
+            std::process::id()
+        ));
+        let mut key = HKEY::default();
+        let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
+        unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                &path,
+                None,
+                PCWSTR::null(),
+                REG_OPTION_VOLATILE,
+                KEY_READ | KEY_WRITE,
+                None,
+                &mut key,
+                Some(&mut disposition),
+            )
+            .ok()?;
+            RegCloseKey(key).ok()?;
+        }
+        ensure!(
+            disposition == REG_CREATED_NEW_KEY,
+            "Clé de test déjà présente."
+        );
+        Ok(Self(path))
+    }
+}
+
+#[cfg(test)]
+impl Drop for TempKey {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &self.0);
+        }
+    }
+}
+
+#[test]
+fn first_launch_enables_startup_once() -> Result<()> {
+    let a = TempKey::new("first-commands")?;
+    let b = TempKey::new("first-states")?;
+    let (run, approval) = (PCWSTR(a.0.as_ptr()), PCWSTR(b.0.as_ptr()));
+    let settings = std::env::temp_dir().join(format!("livechat-first-{}.json", std::process::id()));
+    let exe = Path::new(r"D:\Vidéos\livechat-overlay.exe");
+    let other = command(Path::new(r"C:\Autre\livechat-overlay.exe"));
+    let launch = || first_launch(run, approval, exe, &settings);
+    let forget = || std::fs::remove_file(&settings);
+    let remove = |name| unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, run, name).ok() };
+    let disable = |name| unsafe {
+        let state = [3u32, 0, 0];
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            approval,
+            name,
+            REG_BINARY.0,
+            Some(state.as_ptr().cast()),
+            size_of_val(&state) as u32,
+        )
+        .ok()
+    };
+
+    launch()?;
+    assert_eq!(read(run, NAME)?, Some(command(exe)));
+    // L’utilisateur décoche l’option, le lancement suivant respecte son choix.
+    remove(NAME)?;
+    launch()?;
+    assert_eq!(read(run, NAME)?, None);
+    // Une autre copie garde sa place.
+    forget()?;
+    write(run, NAME, &other)?;
+    launch()?;
+    assert_eq!(read(run, NAME)?.as_ref(), Some(&other));
+    remove(NAME)?;
+    // Refus enregistré par l’ancienne version.
+    std::fs::write(&settings, r#"{"openAtLogin":false}"#)?;
+    launch()?;
+    assert_eq!(read(run, NAME)?, None);
+    // Ancien ou nouveau Livechat désactivé dans Windows.
+    forget()?;
+    write(run, ELECTRON, &other)?;
+    disable(ELECTRON)?;
+    launch()?;
+    assert_eq!(read(run, NAME)?, None);
+    remove(ELECTRON)?;
+    forget()?;
+    disable(NAME)?;
+    launch()?;
+    assert_eq!(read(run, NAME)?, None);
+    forget()?;
     Ok(())
 }
 
@@ -196,46 +314,8 @@ fn recognizes_only_the_old_livechat_portable() {
 
 #[test]
 fn transfers_only_an_enabled_electron_entry() -> Result<()> {
-    use windows::core::HSTRING;
-    // Deux clés volatiles indépendantes, hors des emplacements de démarrage Windows.
-    struct TempKey(HSTRING);
-    impl Drop for TempKey {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &self.0);
-            }
-        }
-    }
-    let create = |suffix| -> Result<TempKey> {
-        let path = HSTRING::from(format!(
-            r"Software\LivechatTest-{}-{suffix}",
-            std::process::id()
-        ));
-        let mut key = HKEY::default();
-        let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
-        unsafe {
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                &path,
-                None,
-                PCWSTR::null(),
-                REG_OPTION_VOLATILE,
-                KEY_READ | KEY_WRITE,
-                None,
-                &mut key,
-                Some(&mut disposition),
-            )
-            .ok()?;
-            RegCloseKey(key).ok()?;
-        }
-        ensure!(
-            disposition == REG_CREATED_NEW_KEY,
-            "Clé de test déjà présente."
-        );
-        Ok(TempKey(path))
-    };
-    let a = create("commands")?;
-    let b = create("states")?;
+    let a = TempKey::new("commands")?;
+    let b = TempKey::new("states")?;
     let (run, approval) = (PCWSTR(a.0.as_ptr()), PCWSTR(b.0.as_ptr()));
     let settings = std::env::temp_dir().join(format!("livechat-login-{}.json", std::process::id()));
     let exe = Path::new(r"D:\Vidéos\livechat-overlay.exe");
