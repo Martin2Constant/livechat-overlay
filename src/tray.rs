@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, WPARAM},
@@ -17,6 +18,7 @@ pub enum Action {
     Louder,
     Quieter,
     Stop,
+    Update,
     Quit,
 }
 
@@ -36,6 +38,7 @@ const COMMANDS: &[(Action, Option<VIRTUAL_KEY>, &str)] = &[
     (Action::Louder, Some(VK_RIGHT), "Volume +10 %\tCtrl+Alt+→"),
     (Action::Quieter, Some(VK_LEFT), "Volume −10 %\tCtrl+Alt+←"),
     (Action::Stop, Some(VK_X), "Arrêter le média\tCtrl+Alt+X"),
+    (Action::Update, None, "Rechercher une mise à jour…"),
     (Action::Quit, None, "Quitter"),
 ];
 
@@ -49,6 +52,7 @@ pub struct Tray {
     menu: HMENU,
     registered: Vec<usize>,
     taskbar_created: u32,
+    added: Cell<bool>,
 }
 
 impl Tray {
@@ -67,11 +71,15 @@ impl Tray {
                 menu: CreatePopupMenu()?,
                 registered: Vec::new(),
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+                added: Cell::new(false),
             };
             let mut tip = "Livechat Overlay";
             for (index, &(action, key, label)) in COMMANDS.iter().enumerate() {
                 let id = index + 1;
-                if matches!(action, Action::Position | Action::Louder | Action::Stop) {
+                if matches!(
+                    action,
+                    Action::Position | Action::Louder | Action::Stop | Action::Update
+                ) {
                     AppendMenuW(tray.menu, MF_SEPARATOR, 0, PCWSTR::null())?;
                 }
                 let mut title = label.to_owned();
@@ -94,8 +102,20 @@ impl Tray {
                 *dest = ch;
             }
             tray.data.szTip = tooltip;
-            Shell_NotifyIconW(NIM_ADD, &tray.data).ok()?;
+            tray.ensure_icon();
             Ok(tray)
+        }
+    }
+
+    /// À l’ouverture de session, la barre des tâches peut ne pas être prête. Réessayer plus tard.
+    pub fn ensure_icon(&self) {
+        if !self.added.get() {
+            // Un ajout peut expirer côté Windows alors que l’icône est bien présente.
+            let added = unsafe {
+                Shell_NotifyIconW(NIM_ADD, &self.data).as_bool()
+                    || Shell_NotifyIconW(NIM_MODIFY, &self.data).as_bool()
+            };
+            self.added.set(added);
         }
     }
 
@@ -108,9 +128,8 @@ impl Tray {
                 _ => None,
             },
             _ if msg != 0 && msg == self.taskbar_created => {
-                unsafe {
-                    let _ = Shell_NotifyIconW(NIM_ADD, &self.data);
-                }
+                self.added.set(false);
+                self.ensure_icon();
                 None
             }
             _ => None,
@@ -187,7 +206,10 @@ fn menu_and_shortcuts_share_ids_without_collisions() {
     assert_eq!(command(1), Some(Action::Settings));
     for (index, &(action, key, _)) in COMMANDS.iter().enumerate() {
         assert_eq!(command(index + 1), Some(action));
-        assert_eq!(key.is_none(), action == Action::Quit);
+        assert_eq!(
+            key.is_none(),
+            matches!(action, Action::Update | Action::Quit)
+        );
         assert!(COMMANDS[..index].iter().all(|other| other.1 != key));
     }
 }

@@ -111,6 +111,11 @@ async fn session(
     let mut timer = interval_at(Instant::now() + period, period);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut awaiting_pong = false;
+    // Toutes les 5 s en usage réel. Un réveil très en retard trahit un gel ou une mise en veille,
+    // après quoi la connexion peut sembler ouverte alors qu’elle est morte.
+    let mut watch = interval_at(Instant::now() + period / 6, period / 6);
+    watch.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut awake = Instant::now();
     loop {
         tokio::select! {
             _ = timer.tick() => {
@@ -119,6 +124,12 @@ async fn session(
                 }
                 timeout(IO_TIMEOUT, socket.send(Message::Ping(Default::default()))).await??;
                 awaiting_pong = true;
+            }
+            _ = watch.tick() => {
+                if awake.elapsed() > period * 2 / 3 {
+                    anyhow::bail!("Reprise après un gel ou une mise en veille");
+                }
+                awake = Instant::now();
             }
             frame = socket.next() => match frame.transpose()? {
                 Some(Message::Text(text)) => notify(Event::Message(text.to_string())),
@@ -250,6 +261,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn freeze_drops_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let bot = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            socket.send(Message::text("gel")).await.unwrap();
+            while let Some(Ok(_)) = socket.next().await {}
+        };
+        let client = session(&url, None, Duration::from_secs(3), |event| {
+            if matches!(event, Event::Message(_)) {
+                std::thread::sleep(Duration::from_millis(2600));
+            }
+        });
+        let ((), result) = timeout(Duration::from_secs(8), async { tokio::join!(bot, client) })
+            .await
+            .unwrap();
+        assert!(result.unwrap_err().to_string().contains("gel"));
+    }
+
+    #[tokio::test]
     async fn local_bot() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -269,7 +301,7 @@ mod tests {
             assert!(socket.next().await.unwrap().unwrap().is_close());
         };
         let mut events = Vec::new();
-        let client = session(&url, None, Duration::from_millis(250), |event| {
+        let client = session(&url, None, Duration::from_secs(1), |event| {
             events.push(event)
         });
         timeout(Duration::from_secs(5), async {

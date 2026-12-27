@@ -15,6 +15,8 @@ use windows::{
 };
 
 const CLASS: PCWSTR = w!("LivechatOverlay");
+// Rythme des contrôles périodiques, premier plan, icône et réponse de la vue.
+const WATCH_MS: u32 = 5000;
 
 pub struct Desktop {
     pub overlay: HWND,
@@ -147,6 +149,9 @@ impl Desktop {
                 config: desktop.config,
                 stop: desktop.stop,
             }));
+            if SetTimer(Some(desktop.overlay), 1, WATCH_MS, None) == 0 {
+                return Err(Error::from_thread().into());
+            }
             Ok(desktop)
         }
     }
@@ -165,6 +170,26 @@ impl Desktop {
             )?;
         }
         Ok(())
+    }
+
+    /// Repasse devant les fenêtres devenues prioritaires depuis, sans prendre le focus.
+    pub fn raise(&self) {
+        // La croix en dernier, pour rester cliquable au-dessus de l’overlay.
+        for hwnd in [self.overlay, self.stop] {
+            unsafe {
+                if IsWindowVisible(hwnd).as_bool() {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
     }
 
     pub fn open_settings(&self) {
@@ -304,6 +329,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         } else {
             match msg {
                 WM_DISPLAYCHANGE | WM_DPICHANGED => handler.bus.send(Event::Screen),
+                WM_TIMER => {
+                    if let Some(tray) = &handler.tray {
+                        tray.ensure_icon();
+                    }
+                    handler.bus.send(Event::Watch);
+                }
                 WM_CLOSE => (),
                 _ => return false,
             }

@@ -27,6 +27,16 @@ Fermez l’ancienne version avant de lancer celle-ci, sinon les deux clients peu
 
 Le transfert respecte les désactivations dans Windows et dans les anciens réglages. Il laisse les autres applications et copies portables intactes. Si vous aviez renommé l’ancien fichier, vérifiez les applications de démarrage dans Windows. La case de la configuration permet de gérer le démarrage de cette copie. Rétablir les réglages d’affichage et de son ne modifie pas cette option.
 
+### Mises à jour
+
+Environ 15 secondes après son lancement, puis toutes les six heures, l’application optimisée consulte la dernière release GitHub du dépôt. Si son tag est plus récent que la version installée, une fenêtre propose trois choix.
+
+- **Oui** ouvre dans le navigateur le fichier `.exe` de la release, sinon le `.zip`, sinon sa page. Quittez ensuite l’application et remplacez l’ancien fichier. Les réglages sont conservés.
+- **Non** ignore cette version. La suivante sera proposée.
+- **Annuler** reporte la proposition au prochain lancement.
+
+**Rechercher une mise à jour…** dans le menu de l’icône lance la vérification à la demande. Les brouillons et les préversions ne sont jamais proposés.
+
 ### Raccourcis
 
 | Combinaison | Action |
@@ -103,6 +113,16 @@ Le workflow Windows vérifie le formatage, Clippy, les tests hors ligne et la co
 
 Rust gère Win32, les raccourcis, la zone de notification, la connexion au bot, les réglages, la résolution des liens et le cycle de vie des médias. Les fichiers de `ui/` sont incorporés à l’exécutable. WebView2 affiche le HTML et les deux adaptateurs JavaScript relient le DOM et l’API du lecteur aux commandes Rust. Une origine virtuelle interceptée en mémoire fournit le contexte du lecteur sans ouvrir de serveur HTTP local. Seules les demandes vidéo vers `video.twimg.com` reçoivent un en-tête `Referer` vide.
 
+L’overlay repasse au premier plan toutes les cinq secondes sans prendre le focus. Si sa vue plante ou ne répond plus pendant une quinzaine de secondes, elle est recréée automatiquement, au plus une fois toutes les dix secondes. Le contenu en cours est alors perdu, mais la connexion au bot est conservée. Après un gel du PC ou une sortie de veille, la connexion au bot est renouvelée.
+
+### Publier une version
+
+1. Augmentez `version` dans `Cargo.toml`, puis lancez `cargo check` pour mettre à jour `Cargo.lock`.
+2. Compilez avec `cargo build --release --locked`, ou récupérez l’archive du workflow Windows.
+3. Créez une release GitHub dont le tag est ce numéro, par exemple `3.0.0`, et joignez `livechat-overlay.exe`. Sa description apparaît dans la fenêtre de mise à jour.
+
+Le tag doit correspondre à la version compilée. S’il est plus élevé, l’application proposera sans fin la version déjà installée.
+
 ## Vérifications
 
 ```powershell
@@ -118,6 +138,8 @@ cargo test --locked desktop_smoke -- --ignored
 cargo test --locked desktop_transparency -- --ignored
 cargo test --locked tray_smoke -- --ignored
 cargo test --locked cache_during_playback_requests -- --ignored
+cargo test --locked view_recovers_after_a_crash_or_a_freeze -- --ignored
+cargo test --locked overlay_returns_to_the_front -- --ignored
 cargo test --locked gif_playback -- --ignored
 cargo test --locked twitter_playback -- --ignored
 cargo test --locked youtube_playback -- --ignored
@@ -129,6 +151,8 @@ cargo test --locked production_bot -- --ignored
 Le premier test vérifie les réglages, la sauvegarde, le cache différé, les états du bot, la suppression d’une image et un lecteur YouTube simulé. Il produit `target\test-profile\configuration.png`. Le deuxième contrôle la transparence, le passage des clics et la croix dans les quatre coins sur un écran actif et dégagé. Le troisième crée brièvement l’icône et tente d’enregistrer les sept raccourcis. Fermez toute autre instance pour éviter les conflits.
 
 `cache_during_playback_requests` simule la fin du nettoyage pour contrôler les arrivées, annulations, suppressions et reprises de lecture, ainsi que le délai de reprise après échec.
+
+`view_recovers_after_a_crash_or_a_freeze` provoque un vrai plantage de la vue et simule une vue bloquée. `overlay_returns_to_the_front` place une autre fenêtre devant l’overlay et attend son retour.
 
 `gif_playback` vérifie les dimensions des images reçues des trois services. Les quatre tests vidéo chargent des vidéos publiques avec le son coupé dans un profil WebView2 isolé. Ils vérifient que le temps de lecture progresse après le passage du volume à 90 %. Pour changer de vidéo, utilisez la variable d’environnement correspondante (`TWITTER_URL`, `YOUTUBE_URL`, `TIKTOK_URL` ou `INSTAGRAM_URL`). Un refus de lecture du service fait échouer le test.
 

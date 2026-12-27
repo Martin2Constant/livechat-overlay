@@ -15,8 +15,12 @@ use crate::{
     settings::{Change, Format, Settings},
     socket,
     tray::Action,
+    update,
     webview::{self, Page, View},
 };
+
+const RECOVERY_PAUSE: Duration = Duration::from_secs(10);
+const MAX_FAILURES: u32 = 5;
 
 const CORNERS: [&str; 4] = ["top right", "bottom right", "bottom left", "top left"];
 const LABELS: [&str; 4] = ["HAUT DROITE", "BAS DROITE", "BAS GAUCHE", "HAUT GAUCHE"];
@@ -66,6 +70,7 @@ pub struct App {
     desktop: Desktop,
     bus: Bus,
     path: PathBuf,
+    cache: PathBuf,
     cache_marker: PathBuf,
     clean_at: Option<Instant>,
     media_pending: bool,
@@ -78,6 +83,12 @@ pub struct App {
     announced: bool,
     test: bool,
     ready: bool,
+    started: bool,
+    failures: u32,
+    recovered: Option<Instant>,
+    recover_at: Option<Instant>,
+    ping: Option<Instant>,
+    missed: u8,
     id: u64,
     active: bool,
     message_id: Option<String>,
@@ -110,6 +121,7 @@ impl App {
             desktop,
             bus,
             path,
+            cache,
             cache_marker,
             clean_at: Some(clean_at),
             media_pending: false,
@@ -122,6 +134,12 @@ impl App {
             announced: false,
             test,
             ready: false,
+            started: false,
+            failures: 0,
+            recovered: None,
+            recover_at: None,
+            ping: None,
+            missed: 0,
             id: 0,
             active: false,
             message_id: None,
@@ -133,10 +151,92 @@ impl App {
     }
 
     fn config_post(&self, value: Value) -> Result<()> {
-        if let Some(view) = &self.config {
-            view.post(value)?;
+        // Une vue arrêtée ne reçoit plus rien, ProcessFailed la fermera ensuite.
+        if let Some(view) = &self.config
+            && let Err(error) = view.post(value)
+        {
+            eprintln!("[Configuration] {error:#}");
         }
         Ok(())
+    }
+
+    fn post(&self, value: Value) -> Result<()> {
+        // Une vue arrêtée ne doit pas fermer l’application, watch() la recréera.
+        if self.ready
+            && let Err(error) = self.overlay.post(value)
+        {
+            eprintln!("[Overlay] {error:#}");
+        }
+        Ok(())
+    }
+
+    /// Programme la recréation de la vue. Les signalements d’un même arrêt sont regroupés.
+    fn failed(&mut self, reason: &str) {
+        if self.recover_at.is_some() {
+            return;
+        }
+        eprintln!("[Overlay] {reason}, relance de la vue");
+        self.clear();
+        self.ready = false;
+        // Le rappel d’un nettoyage en cours peut être perdu avec le moteur.
+        self.clean_at
+            .get_or_insert_with(|| Instant::now() + cache::RETRY);
+        let soon = Instant::now() + Duration::from_millis(500);
+        self.recover_at = Some(
+            self.recovered
+                .map_or(soon, |last| soon.max(last + RECOVERY_PAUSE)),
+        );
+    }
+
+    fn recover(&mut self) -> Result<()> {
+        self.recover_at = None;
+        self.recovered = Some(Instant::now());
+        self.failures += 1;
+        anyhow::ensure!(
+            self.failures <= MAX_FAILURES,
+            "La vue de l’overlay ne répond pas. Relancez Livechat Overlay."
+        );
+        // Le navigateur a pu s’arrêter avec la vue, son environnement doit être recréé aussi.
+        let created = webview::environment(&self.cache).and_then(|env| {
+            let view = View::new(
+                &env,
+                self.desktop.overlay,
+                Page::Overlay,
+                self.bus.clone(),
+                None,
+            )?;
+            Ok((env, view))
+        });
+        match created {
+            Ok((env, view)) => {
+                self.env = env;
+                self.overlay = view;
+                self.expires = Some(Instant::now() + Duration::from_secs(30));
+            }
+            Err(error) => self.failed(&format!("{error:#}")),
+        }
+        Ok(())
+    }
+
+    fn watch(&mut self) {
+        self.desktop.raise();
+        // Après un gel, plusieurs contrôles en retard ne comptent que pour un.
+        if !self.ready
+            || self
+                .ping
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(4))
+        {
+            return;
+        }
+        if self.missed >= 3 {
+            self.failed("Vue bloquée");
+            return;
+        }
+        self.missed += 1;
+        self.ping = Some(Instant::now());
+        if let Err(error) = self.overlay.post(json!({"ping":true})) {
+            self.failed(&format!("{error:#}"));
+        }
     }
 
     fn connection(&self) -> Result<()> {
@@ -154,7 +254,7 @@ impl App {
     fn refresh(&self) -> Result<()> {
         let mut state = layout(&self.settings, self.short);
         if self.ready {
-            self.overlay.post(state.clone())?;
+            self.post(state.clone())?;
         }
         state["revision"] = json!(self.revision);
         self.config_post(state)
@@ -184,26 +284,32 @@ impl App {
             self.save_error = self.flush().is_err();
             self.status("Réglages enregistrés.")?;
             if self.save_error {
-                self.overlay
-                    .post(json!({"osd":"ÉCHEC DE L’ENREGISTREMENT"}))?;
+                self.post(json!({"osd":"ÉCHEC DE L’ENREGISTREMENT"}))?;
             }
         }
         if self.expires.is_some_and(|t| t <= now) {
-            anyhow::ensure!(self.ready, "La vue de l’overlay ne répond pas.");
-            if self.loading {
+            if !self.ready {
+                self.failed("Aucune réponse au chargement");
+            } else if self.loading {
                 self.error("Délai de chargement dépassé")?;
             } else {
                 self.stop()?;
             }
         }
         // Attendre la fin du nettoyage et traiter les commandes d’arrêt déjà reçues.
-        if self.media_pending && self.clean_at.is_some() {
+        if self.recover_at.is_some_and(|t| t <= now) {
+            self.recover()?;
+        }
+        if self.ready && self.media_pending && self.clean_at.is_some() {
             self.media_pending = false;
             if let Some(chat) = self.bus.latest() {
                 self.show(chat)?;
             }
         }
-        let mut next = self.save_at.into_iter().chain(self.expires).min();
+        let mut next = [self.save_at, self.expires, self.recover_at]
+            .into_iter()
+            .flatten()
+            .min();
         if self.ready
             && !self.active
             && let Some(due) = self.clean_at
@@ -233,6 +339,9 @@ impl App {
         let s = &self.settings;
         let (change, label, level) = match action {
             Action::Settings => {
+                if !self.ready {
+                    return Ok(());
+                }
                 if self.config.is_none() {
                     self.config = Some(View::new(
                         &self.env,
@@ -269,11 +378,19 @@ impl App {
                     Some(v),
                 )
             }
+            Action::Update => {
+                let path = self.update_path();
+                tokio::spawn(async move { update::check(&path, true).await });
+                return Ok(());
+            }
             Action::Quit => return Ok(()),
         };
         self.change(change)?;
-        self.overlay
-            .post(json!({"osd":label, "level":level.map(|v| (v*10.0).round()*10.0)}))
+        self.post(json!({"osd":label, "level":level.map(|v| (v*10.0).round()*10.0)}))
+    }
+
+    fn update_path(&self) -> PathBuf {
+        self.path.with_file_name("update-check.json")
     }
 
     fn cache_date(&self) -> Result<()> {
@@ -350,7 +467,7 @@ impl App {
             return Ok(());
         }
         self.clear();
-        self.overlay.post(json!({"id":self.id,"show":null}))
+        self.post(json!({"id":self.id,"show":null}))
     }
 
     fn timer(&mut self, seconds: u64, loading: bool) {
@@ -359,11 +476,13 @@ impl App {
     }
 
     fn notice(&mut self, author: &str, text: &str, seconds: u64) -> Result<()> {
+        if !self.ready {
+            return Ok(());
+        }
         self.clear();
         self.desktop.show_overlay()?;
         self.timer(seconds, false);
-        self.overlay
-            .post(json!({"id":self.id, "active":false, "show":{"author":author,"text":text}}))
+        self.post(json!({"id":self.id, "active":false, "show":{"author":author,"text":text}}))
     }
 
     fn error(&mut self, message: &str) -> Result<()> {
@@ -393,7 +512,7 @@ impl App {
                 }));
             }
             Some(Media::Instagram(url)) => {
-                self.overlay.post(data)?;
+                self.post(data)?;
                 self.timer(20, true);
                 match View::new(
                     &self.env,
@@ -409,7 +528,7 @@ impl App {
             }
             Some(source) => data["source"] = json!(source),
         }
-        self.overlay.post(data)
+        self.post(data)
     }
 
     fn resolved(&mut self, source: Option<Media>) -> Result<()> {
@@ -419,24 +538,34 @@ impl App {
             return self.error("Média introuvable ou accès refusé");
         };
         self.timer(30, true);
-        self.overlay.post(json!({"id":self.id, "source":source}))
+        self.post(json!({"id":self.id, "source":source}))
     }
 
     fn player(&mut self, data: Value) -> Result<()> {
+        if data == "pong" {
+            self.missed = 0;
+            return Ok(());
+        }
         if data == "ready" && !self.ready {
             self.ready = true;
+            self.failures = 0;
+            self.missed = 0;
             self.expires = None;
             self.refresh()?;
             self.desktop.show_overlay()?;
-            if !self.test {
+            // La connexion au bot survit à une relance de la vue.
+            if !self.test && !std::mem::replace(&mut self.started, true) {
                 if !cfg!(debug_assertions) {
                     if autorun::migrate(&self.path).is_err() {
-                        self.overlay
-                            .post(json!({"osd":"ÉCHEC DU TRANSFERT DU DÉMARRAGE WINDOWS"}))?;
+                        self.post(json!({"osd":"ÉCHEC DU TRANSFERT DU DÉMARRAGE WINDOWS"}))?;
                     }
                     if self.config.is_some() {
                         self.login_state()?;
                     }
+                }
+                if !cfg!(debug_assertions) {
+                    let path = self.update_path();
+                    tokio::spawn(async move { update::run(&path).await });
                 }
                 let sender = self.bus.clone();
                 tokio::spawn(socket::run(self.token.take(), move |event| {
@@ -478,15 +607,20 @@ impl App {
         match event {
             Event::Action(action) => self.action(action)?,
             Event::Resize => {
-                if let Some(view) = &self.config {
-                    view.sync_config()?;
+                if let Some(view) = &self.config
+                    && let Err(error) = view.sync_config()
+                {
+                    eprintln!("[Configuration] {error:#}");
                 }
             }
+            Event::Watch => self.watch(),
             Event::Screen => {
                 if self.ready {
                     self.desktop.show_overlay()?;
+                    if let Err(error) = self.overlay.resize() {
+                        eprintln!("[Overlay] {error:#}");
+                    }
                 }
-                self.overlay.resize()?;
                 self.refresh()?;
             }
             Event::Browser(Page::Overlay, data) => self.player(data)?,
@@ -509,9 +643,7 @@ impl App {
                 self.config = None;
                 self.desktop.hide_settings();
             }
-            Event::Failed(Page::Overlay) => {
-                anyhow::bail!("Le moteur WebView2 s’est arrêté. Relancez Livechat Overlay.")
-            }
+            Event::Failed(Page::Overlay) => self.failed("Moteur WebView2 arrêté"),
             Event::CacheCleared(ok) => {
                 if self.clean_at.is_some() {
                     return Ok(());
@@ -541,8 +673,7 @@ impl App {
                 self.connection = state;
                 self.connection()?;
                 if state == Connection::Unauthorized && previous != state {
-                    self.overlay
-                        .post(json!({"osd":"ACCÈS REFUSÉ · VÉRIFIEZ LIVECHAT_TOKEN"}))?;
+                    self.post(json!({"osd":"ACCÈS REFUSÉ · VÉRIFIEZ LIVECHAT_TOKEN"}))?;
                 }
                 if state == Connection::Connected && !self.announced {
                     self.announced = true;

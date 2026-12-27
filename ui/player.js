@@ -110,6 +110,7 @@ async function play(source, token) {
 }
 
 chrome.webview.addEventListener('message', ({ data }) => {
+    if (data.ping) send('pong');
     if ('show' in data) {
         id = data.id;
         clear();

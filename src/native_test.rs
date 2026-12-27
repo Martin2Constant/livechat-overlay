@@ -356,6 +356,95 @@ fn desktop_smoke() -> Result<()> {
 
 #[test]
 #[ignore = "Bureau Windows interactif et WebView2"]
+fn view_recovers_after_a_crash_or_a_freeze() -> Result<()> {
+    let (mut app, rx) = desktop()?;
+    until(&mut app, &rx, |a| a.ready && a.clean_at.is_some())?;
+    let play = |app: &mut App, text: &str| {
+        app.show(
+            media::parse(&json!({"type":"play_media","text":text,"author":"A"}).to_string())
+                .unwrap(),
+        )
+    };
+    play(&mut app, "Avant")?;
+    unsafe {
+        app.overlay.core.CallDevToolsProtocolMethod(
+            w!("Page.crash"),
+            w!("{}"),
+            None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>,
+        )?;
+    }
+    until(&mut app, &rx, |a| !a.ready).context("Plantage signalé")?;
+    assert!(!app.active && app.recover_at.is_some());
+    // Pendant la relance, les commandes restent sans effet et un message attend.
+    app.action(Action::Louder)?;
+    app.action(Action::Settings)?;
+    assert!(app.config.is_none());
+    app.bus.receive(socket::Event::Message(
+        r#"{"type":"play_media","text":"Après"}"#.into(),
+    ));
+    until(&mut app, &rx, |a| a.active).context("Vue relancée après un plantage")?;
+    until(&mut app, &rx, |a| {
+        eval(&a.overlay, "byId('text').textContent").unwrap() == "Après"
+    })?;
+    assert_eq!(app.failures, 0);
+
+    // Une vue qui répond remet le compteur à zéro.
+    app.ping = None;
+    app.watch();
+    assert_eq!(app.missed, 1);
+    until(&mut app, &rx, |a| a.missed == 0).context("Réponse de la vue")?;
+    app.recovered = None;
+    app.missed = 3;
+    app.ping = None;
+    app.watch();
+    assert!(!app.ready && app.recover_at.is_some());
+    until(&mut app, &rx, |a| a.ready).context("Vue relancée après un gel")?;
+    play(&mut app, "Encore")?;
+    until(&mut app, &rx, |a| {
+        eval(&a.overlay, "byId('text').textContent").unwrap() == "Encore"
+    })?;
+    app.stop()
+}
+
+#[test]
+#[ignore = "Bureau Windows interactif et WebView2"]
+fn overlay_returns_to_the_front() -> Result<()> {
+    let (mut app, rx) = desktop()?;
+    until(&mut app, &rx, |a| a.ready)?;
+    let above = |a: &App, other: HWND| unsafe {
+        let mut hwnd = GetTopWindow(None).unwrap();
+        loop {
+            if hwnd == a.desktop.overlay || hwnd == other {
+                return hwnd == a.desktop.overlay;
+            }
+            hwnd = GetWindow(hwnd, GW_HWNDNEXT).unwrap();
+        }
+    };
+    let rival = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            None,
+            WS_POPUP | WS_VISIBLE,
+            0,
+            0,
+            50,
+            50,
+            None,
+            None,
+            None,
+            None,
+        )?
+    };
+    assert!(!above(&app, rival));
+    // La minuterie de la fenêtre suffit, sans nouveau message.
+    until(&mut app, &rx, |a| above(a, rival)).context("Retour au premier plan")?;
+    unsafe { DestroyWindow(rival)? };
+    Ok(())
+}
+
+#[test]
+#[ignore = "Bureau Windows interactif et WebView2"]
 fn cache_during_playback_requests() -> Result<()> {
     let (mut app, rx) = desktop()?;
     until(&mut app, &rx, |a| a.ready && a.clean_at.is_some())?;

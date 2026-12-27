@@ -8,6 +8,7 @@ mod media;
 mod settings;
 mod socket;
 mod tray;
+mod update;
 mod webview;
 
 use std::{
@@ -45,6 +46,7 @@ enum Event {
     Action(Action),
     Resize,
     Screen,
+    Watch,
     Browser(Page, Value),
     Failed(Page),
     CacheCleared(bool),
