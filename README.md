@@ -2,15 +2,22 @@
 
 Application de bureau Windows x64 pour afficher les messages et médias envoyés par vos amis sur Discord. La fenêtre transparente reste au premier plan sur l’écran principal. Seule la croix à côté du pseudo intercepte les clics.
 
-## Lancer l’application
+## Installer l’overlay sur Windows x64
 
-1. Lancez `livechat-overlay.exe`. Une icône apparaît dans la zone de notification.
-2. Double-cliquez sur cette icône ou appuyez sur **Ctrl + Alt + O**. Le voyant distingue la connexion au relais et, si le bot le signale, l’état de Discord.
+L’application est portable. Si vous avez déjà `livechat-overlay.exe`, passez directement à l’étape 3. Vous pouvez l’utiliser sans installer Rust, Node.js ou Electron.
+
+1. Connectez-vous à GitHub. Dans le dépôt, ouvrez **Actions → Windows** et choisissez la dernière exécution réussie déclenchée par un **push** sur la branche souhaitée. Pour tester une PR issue d’un fork, ouvrez **Actions** dans le dépôt de la branche source.
+2. Dans **Artifacts** (artefacts), cliquez sur **livechat-overlay-windows-x64**. Faites un clic droit sur le ZIP téléchargé puis choisissez **Extraire tout**. Si vous ne trouvez pas l’archive, consultez le [guide illustré de GitHub](https://docs.github.com/fr/actions/how-tos/manage-workflow-runs/download-workflow-artifacts). Après 14 jours, l’archive expire. Utilisez alors une compilation plus récente ou [compilez depuis les sources](#compilation).
+3. Quittez toute ancienne version depuis son icône près de l’horloge. Placez `livechat-overlay.exe` dans son dossier définitif, par exemple `Documents\Livechat Overlay`. Pour une mise à jour, remplacez l’ancien fichier au même endroit. L’exécutable est non signé, vérifiez sa provenance.
+4. Double-cliquez sur `livechat-overlay.exe`. Si Windows signale que WebView2 manque, installez le [runtime Microsoft Edge WebView2 Evergreen](https://developer.microsoft.com/fr-fr/microsoft-edge/webview2/) puis relancez l’overlay.
+
+## Vérifier le premier lancement
+
+1. Cherchez l’icône dans la zone de notification près de l’horloge, y compris parmi les icônes masquées. L’overlay est transparent quand aucun message ne s’affiche.
+2. Double-cliquez sur cette icône ou appuyez sur **Ctrl + Alt + O**. Le voyant distingue la connexion au relais et, si le bot le signale, l’état de Discord. En cas de refus d’accès, consultez la section [Accès et confidentialité](#accès-et-confidentialité).
 3. Cliquez sur **Afficher un message de test** pour vérifier la position et la taille, même sans bot. Le test remplace le contenu en cours pendant dix secondes.
 
 La fermeture de la configuration laisse l’overlay actif. Pour arrêter le contenu, cliquez sur la croix ou appuyez sur **Ctrl + Alt + X**. Pour fermer l’application, faites un clic droit sur l’icône et choisissez **Quitter**.
-
-Le portable utilise le [runtime Microsoft Edge WebView2](https://developer.microsoft.com/microsoft-edge/webview2/). Si le runtime manque, installez la version Evergreen. L’exécutable produit localement n’est pas signé. Il ne nécessite ni Node.js ni Electron.
 
 ### Passage depuis la version Electron
 
@@ -92,7 +99,7 @@ L’overlay vide le cache disque WebView2 au premier moment libre puis chaque se
 
 Si un média arrive pendant le nettoyage, la lecture attend la fin de l’opération, même en cas d’échec. En cas d’envois successifs, seul le dernier est retenu. Sa suppression dans Discord, la commande d’arrêt ou un aperçu annulent la lecture en attente.
 
-Le workflow Windows vérifie le formatage, Clippy, les tests hors ligne et la compilation optimisée. Chaque push exécuté par GitHub Actions produit une archive `livechat-overlay-windows-x64` disponible pendant 14 jours.
+Le workflow Windows vérifie le formatage, Clippy, les tests hors ligne et la compilation optimisée. Seules les exécutions déclenchées par un push publient l’archive.
 
 Rust gère Win32, les raccourcis, la zone de notification, la connexion au bot, les réglages, la résolution des liens et le cycle de vie des médias. Les fichiers de `ui/` sont incorporés à l’exécutable. WebView2 affiche le HTML et les deux adaptateurs JavaScript relient le DOM et l’API du lecteur aux commandes Rust. Une origine virtuelle interceptée en mémoire fournit le contexte du lecteur sans ouvrir de serveur HTTP local. Seules les demandes vidéo vers `video.twimg.com` reçoivent un en-tête `Referer` vide.
 
