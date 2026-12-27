@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Livechat Overlay</title>
+<style>
+:root { --scale: .7; --width: min(800px, (100vw - 20px) / var(--scale)); }
+body { margin: 0; overflow: hidden; color: white; font: bold 24px "Segoe UI", sans-serif; }
+#widget {
+    position: absolute; display: flex; flex-direction: column; gap: 15px;
+    max-width: var(--width); max-height: calc((100vh - 20px) / var(--scale));
+    transform: scale(var(--scale)); transform-origin: var(--corner);
+}
+[hidden], #text:empty, #media:empty { display: none !important; }
+#author {
+    display: flex; align-items: center; gap: 14px; padding: 10px 24px 10px 14px;
+    box-sizing: border-box; max-width: 100%; background: #080b10e8; border-radius: 50px;
+    box-shadow: 0 4px 10px #0009; flex: none;
+}
+#author.active {
+    margin-right: calc(40px / var(--scale));
+    max-width: calc(100% - 40px / var(--scale));
+    min-height: calc(32px / var(--scale));
+}
+#name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#avatar { width: 50px; height: 50px; border-radius: 50%; border: 2px solid #ffcc00; }
+#media { flex: none; }
+#media > * {
+    display: block; border: 0; border-radius: 12px; box-shadow: 0 8px 25px #0009;
+    object-fit: contain; max-width: var(--width); max-height: min(600px, (100vh - 20px) / var(--scale) - 145px);
+}
+#media iframe {
+    max-height: none; max-width: none; width: auto; aspect-ratio: var(--ratio);
+    height: clamp(var(--min), min((100vw - 20px) / var(--scale) / var(--ratio), (100vh - 20px) / var(--scale) - 145px), var(--max));
+}
+#text {
+    min-height: 0; overflow: hidden; max-width: var(--width); overflow-wrap: anywhere;
+    white-space: pre-wrap; font: 45px/1.2 Impact, "Arial Black", sans-serif; letter-spacing: 2px; text-transform: uppercase;
+    text-shadow: 3px 3px #000, -1px -1px #000, 1px -1px #000, -1px 1px #000, 1px 1px #000;
+}
+#osd {
+    position: absolute; bottom: 40px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 16px; background: #080b10ec; padding: 12px 25px;
+    border-radius: 50px; font-size: 18px; box-shadow: 0 4px 10px #0009;
+}
+#bar { width: 220px; height: 21px; mask: repeating-linear-gradient(90deg, black 0 18px, transparent 18px 22px);
+    background: linear-gradient(90deg, #ffcc00 var(--level), #ffffff40 var(--level)); }
+</style>
+</head>
+<body>
+<div id="widget" hidden>
+    <div id="author"><img id="avatar" alt="" hidden><span id="name"></span></div>
+    <div id="media"></div>
+    <div id="text"></div>
+</div>
+<div id="osd" hidden><span id="label"></span><span id="bar"></span></div>
+<script src="player.js"></script>
+</body>
+</html>
