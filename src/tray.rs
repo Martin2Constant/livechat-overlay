@@ -210,6 +210,6 @@ fn menu_and_shortcuts_share_ids_without_collisions() {
             key.is_none(),
             matches!(action, Action::Update | Action::Quit)
         );
-        assert!(COMMANDS[..index].iter().all(|other| other.1 != key));
+        assert!(key.is_none() || COMMANDS[..index].iter().all(|other| other.1 != key));
     }
 }
