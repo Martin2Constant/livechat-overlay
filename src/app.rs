@@ -68,6 +68,7 @@ pub struct App {
     path: PathBuf,
     cache_marker: PathBuf,
     clean_at: Option<Instant>,
+    media_pending: bool,
     settings: Settings,
     revision: u64,
     save_at: Option<Instant>,
@@ -111,6 +112,7 @@ impl App {
             path,
             cache_marker,
             clean_at: Some(clean_at),
+            media_pending: false,
             save_error: settings.is_err(),
             settings: settings.unwrap_or_default(),
             revision: 0,
@@ -194,6 +196,13 @@ impl App {
                 self.stop()?;
             }
         }
+        // Attendre la fin du nettoyage et traiter les commandes d’arrêt déjà reçues.
+        if self.media_pending && self.clean_at.is_some() {
+            self.media_pending = false;
+            if let Some(chat) = self.bus.latest() {
+                self.show(chat)?;
+            }
+        }
         let mut next = self.save_at.into_iter().chain(self.expires).min();
         if self.ready
             && !self.active
@@ -267,15 +276,22 @@ impl App {
             .post(json!({"osd":label, "level":level.map(|v| (v*10.0).round()*10.0)}))
     }
 
+    fn cache_date(&self) -> Result<()> {
+        self.config_post(json!({"lastClear":cache::last_clear_ms(&self.cache_marker)}))
+    }
+
+    fn login_state(&self) -> Result<()> {
+        self.config_post(json!({"login":if self.test { None } else { autorun::enabled().ok() }}))
+    }
+
     fn form(&mut self, data: Value) -> Result<()> {
         match data.as_str() {
             Some("ready") => {
                 self.revision = 0;
                 self.refresh()?;
                 self.connection()?;
-                self.config_post(
-                    json!({"login":if self.test { None } else { autorun::enabled().ok() }}),
-                )?;
+                self.cache_date()?;
+                self.login_state()?;
                 self.status("Réglages appliqués en direct.")
             }
             Some("preview") => {
@@ -303,7 +319,7 @@ impl App {
                     let result = autorun::set(enabled);
                     let actual = autorun::enabled().ok();
                     if result.is_err() || actual != Some(enabled) {
-                        return self.config_post(json!({"login":actual, "status":"Impossible de modifier le démarrage Windows.", "error":true}));
+                        return self.config_post(json!({"login":actual, "status":"Échec. Vérifiez les applications de démarrage dans Windows.", "error":true}));
                     }
                     self.status("Démarrage Windows mis à jour.")?;
                 } else if let Ok(change) = serde_json::from_value(data["change"].clone()) {
@@ -413,6 +429,15 @@ impl App {
             self.refresh()?;
             self.desktop.show_overlay()?;
             if !self.test {
+                if !cfg!(debug_assertions) {
+                    if autorun::migrate(&self.path).is_err() {
+                        self.overlay
+                            .post(json!({"osd":"ÉCHEC DU TRANSFERT DU DÉMARRAGE WINDOWS"}))?;
+                    }
+                    if self.config.is_some() {
+                        self.login_state()?;
+                    }
+                }
                 let sender = self.bus.clone();
                 tokio::spawn(socket::run(self.token.take(), move |event| {
                     sender.receive(event)
@@ -488,21 +513,24 @@ impl App {
                 anyhow::bail!("Le moteur WebView2 s’est arrêté. Relancez Livechat Overlay.")
             }
             Event::CacheCleared(ok) => {
-                self.clean_at = Some(Instant::now() + cache::WEEK);
-                if ok {
-                    let _ = std::fs::write(&self.cache_marker, []);
+                if self.clean_at.is_some() {
+                    return Ok(());
+                }
+                if ok && cache::record(&self.cache_marker).is_ok() {
+                    self.clean_at = Some(Instant::now() + cache::WEEK);
+                    self.cache_date()?;
                     self.status("Cache des médias vidé.")?;
                 } else {
-                    self.config_post(
-                        json!({"error":true,"status":"Nettoyage du cache indisponible."}),
-                    )?;
+                    self.clean_at = Some(Instant::now() + cache::RETRY);
+                    let reason = if ok {
+                        "Cache vidé, date non enregistrée."
+                    } else {
+                        "Échec du nettoyage."
+                    };
+                    self.config_post(json!({"error":true,"status":format!("{reason} Nouvel essai dans une heure.")}))?;
                 }
             }
-            Event::Message => {
-                if let Some(chat) = self.bus.latest() {
-                    self.show(chat)?;
-                }
-            }
+            Event::Message => self.media_pending = true,
             Event::Delete(id) => {
                 if self.message_id.as_deref() == Some(&id) {
                     self.stop()?;

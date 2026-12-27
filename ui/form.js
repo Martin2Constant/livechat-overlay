@@ -32,6 +32,11 @@ chrome.webview.addEventListener('message', ({ data }) => {
         byId('login').checked = data.login === true;
         byId('login').disabled = data.login === null;
     }
+    if ('lastClear' in data) {
+        byId('cache-date').textContent = data.lastClear === null
+            ? 'Aucun nettoyage enregistré'
+            : 'Dernier nettoyage le ' + new Date(data.lastClear).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+    }
     if ('status' in data) {
         if (byId('status').textContent !== data.status) byId('status').textContent = data.status;
         byId('status').classList.toggle('error', !!data.error);

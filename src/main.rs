@@ -75,6 +75,12 @@ impl Bus {
     }
 
     fn send(&self, event: Event) {
+        // Annuler dès le clic, avant qu’un nouveau message ne puisse remplacer l’ancien.
+        if matches!(event, Event::Action(Action::Stop))
+            || matches!(&event, Event::Browser(Page::Config, data) if data == "stop" || data == "preview")
+        {
+            self.latest();
+        }
         if self.tx.send(event).is_ok() {
             unsafe {
                 let _ = PostThreadMessageW(self.thread, WM_APP, WPARAM(0), LPARAM(0));
@@ -147,6 +153,27 @@ fn bursts_keep_only_the_last_valid_message() {
     assert!(matches!(rx.try_recv(), Ok(Event::Message)));
     assert!(rx.try_recv().is_err());
     assert_eq!(bus.latest().unwrap().text, "new");
+}
+
+#[test]
+fn stop_and_preview_cancel_only_earlier_messages() {
+    for action in [
+        Event::Action(Action::Stop),
+        Event::Browser(Page::Config, "stop".into()),
+        Event::Browser(Page::Config, "preview".into()),
+    ] {
+        let (bus, _rx) = Bus::new();
+        let send = |text| {
+            bus.receive(socket::Event::Message(
+                serde_json::json!({"type":"play_media","text":text}).to_string(),
+            ))
+        };
+        send("ancien");
+        bus.send(action);
+        assert!(bus.latest().is_none());
+        send("nouveau");
+        assert_eq!(bus.latest().unwrap().text, "nouveau");
+    }
 }
 
 #[test]

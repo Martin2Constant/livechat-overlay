@@ -54,6 +54,10 @@ fn read(path: &Path) -> Result<Map<String, Value>> {
     }
 }
 
+pub fn allows_startup_migration(path: &Path) -> bool {
+    read(path).is_ok_and(|data| data.get("openAtLogin").is_none_or(|v| v == true))
+}
+
 impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
         let data = Value::Object(read(path)?);
@@ -151,6 +155,11 @@ mod tests {
         fs::create_dir(&dir)?;
         let path = dir.join("settings.json");
         assert_eq!(Settings::load(&path)?, Settings::default());
+        assert!(allows_startup_migration(&path));
+        fs::write(&path, r#"{"openAtLogin":true}"#)?;
+        assert!(allows_startup_migration(&path));
+        fs::write(&path, r#"{"openAtLogin":"true"}"#)?;
+        assert!(!allows_startup_migration(&path));
         fs::write(
             &path,
             r#"{"volume":0.42,"scale":2,"positionIndex":-1,"youtubeFormat":"landscape","openAtLogin":false}"#,
@@ -174,7 +183,9 @@ mod tests {
         settings.save(&path)?;
         assert_eq!(Settings::load(&path)?, Settings::default());
         assert_eq!(read(&path)?["openAtLogin"], false);
+        assert!(!allows_startup_migration(&path));
         fs::write(&path, "{")?;
+        assert!(!allows_startup_migration(&path));
         assert!(settings.save(&path).is_err());
         assert_eq!(fs::read_to_string(&path)?, "{");
         fs::remove_file(path)?;

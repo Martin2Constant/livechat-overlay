@@ -130,7 +130,7 @@ fn desktop_transparency() -> Result<()> {
             String::from_utf16_lossy(&class[..len])
         )
     };
-    until(&mut app, &rx, |a| a.ready).context("Démarrage")?;
+    until(&mut app, &rx, |a| a.ready && a.clean_at.is_some()).context("Démarrage")?;
     until(&mut app, &rx, |_| pixel(50, 50) == 0xffffff).with_context(marker_state)?;
     eval(
         &app.overlay,
@@ -166,13 +166,20 @@ fn desktop_transparency() -> Result<()> {
 #[ignore = "Bureau Windows interactif et WebView2"]
 fn desktop_smoke() -> Result<()> {
     let (mut app, rx) = desktop()?;
-    until(&mut app, &rx, |a| a.ready).context("Démarrage")?;
+    until(&mut app, &rx, |a| a.ready && a.clean_at.is_some()).context("Démarrage")?;
+    let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+    std::fs::File::create(&app.cache_marker)?.set_modified(old)?;
     app.action(Action::Settings)?;
     until(&mut app, &rx, |a| {
         eval(a.config.as_ref().unwrap(), "!byId('controls').disabled").unwrap() == true
     })
     .context("Formulaire")?;
     let form = |a: &App, script: &str| eval(a.config.as_ref().unwrap(), script);
+    let date_matches = |a: &App| {
+        let ms = cache::last_clear_ms(&a.cache_marker).unwrap();
+        form(a, &format!("byId('cache-date').textContent.endsWith(new Date({ms}).toLocaleString('fr-FR', {{dateStyle:'short', timeStyle:'short'}}))")).unwrap() == true
+    };
+    until(&mut app, &rx, date_matches).context("Date du dernier nettoyage au démarrage")?;
     let bounds = form(
         &app,
         "[innerWidth,innerHeight,document.documentElement.scrollHeight]",
@@ -257,7 +264,9 @@ fn desktop_smoke() -> Result<()> {
         "APERÇU · LIVECHAT"
     );
     form(&app, "byId('reset').click()")?;
-    until(&mut app, &rx, |a| a.settings == Settings::default())?;
+    until(&mut app, &rx, |a| {
+        a.settings == Settings::default() && a.save_at.is_none()
+    })?;
     unsafe {
         SendMessageW(app.desktop.config, WM_CLOSE, None, None);
     }
@@ -322,12 +331,104 @@ fn desktop_smoke() -> Result<()> {
         !a.active && eval(&a.overlay, "widget.hidden").unwrap() == true
     })?;
     until(&mut app, &rx, |a| {
-        a.cache_marker.is_file()
+        cache::last_clear_ms(&a.cache_marker).is_some_and(|ms| ms > 1_750_000_000_000)
+            && date_matches(a)
             && form(a, "byId('status').textContent").unwrap() == "Cache des médias vidé."
     })
     .context("Nettoyage différé du cache")?;
+    app.cache_marker = app.cache_marker.join("inaccessible");
+    app.cache_date()?;
+    until(&mut app, &rx, |a| {
+        form(a, "byId('cache-date').textContent").unwrap() == "Aucun nettoyage enregistré"
+    })?;
+    app.clean_at = None;
+    let before = Instant::now();
+    app.handle(Event::CacheCleared(true))?;
+    let hour = Duration::from_secs(3600);
+    assert!((before + hour..=Instant::now() + hour).contains(&app.clean_at.unwrap()));
+    until(&mut app, &rx, |a| {
+        form(a, "byId('status').classList.contains('error') && byId('status').textContent.includes('dans une heure')").unwrap() == true
+    })?;
     youtube(&mut app, &rx)?;
     app.flush()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Bureau Windows interactif et WebView2"]
+fn cache_during_playback_requests() -> Result<()> {
+    let (mut app, rx) = desktop()?;
+    until(&mut app, &rx, |a| a.ready && a.clean_at.is_some())?;
+    let drain = |app: &mut App| -> Result<()> {
+        rx.try_iter().try_for_each(|event| app.handle(event))?;
+        app.tick()?;
+        Ok(())
+    };
+    let send = |app: &mut App, kind: &str, id: &str| -> Result<()> {
+        app.bus.receive(socket::Event::Message(
+            json!({
+                "type":kind, "messageId":id, "text":"Test"
+            })
+            .to_string(),
+        ));
+        drain(app)
+    };
+    // Retenir le rappel pour injecter des arrivées et suppressions dans un ordre déterministe.
+    app.clean_at = None;
+    send(&mut app, "play_media", "1")?;
+    send(&mut app, "play_media", "2")?;
+    send(&mut app, "delete_media", "1")?;
+    app.form(json!("cache"))?;
+    assert!(!app.active && app.clean_at.is_none());
+    app.handle(Event::CacheCleared(true))?;
+    drain(&mut app)?;
+    assert_eq!(app.message_id.as_deref(), Some("2"));
+    let generation = app.id;
+    app.handle(Event::Message)?;
+    app.tick()?;
+    assert_eq!(app.id, generation);
+    assert!(app.clean_at.unwrap() > Instant::now() + cache::WEEK / 2);
+    app.stop()?;
+
+    for action in ["delete", "stop", "shortcut", "preview"] {
+        app.clean_at = None;
+        send(&mut app, "play_media", "3")?;
+        match action {
+            "delete" => send(&mut app, "delete_media", "3")?,
+            "shortcut" => app.bus.send(Event::Action(Action::Stop)),
+            _ => app.bus.send(Event::Browser(Page::Config, json!(action))),
+        }
+        app.bus.send(Event::CacheCleared(true));
+        drain(&mut app)?;
+        assert!(!app.active, "{action}");
+    }
+
+    app.clean_at = None;
+    app.bus.send(Event::CacheCleared(true));
+    app.bus.receive(socket::Event::Message(
+        r#"{"type":"play_media","messageId":"5","text":"Ancien"}"#.into(),
+    ));
+    app.bus.send(Event::Action(Action::Stop));
+    send(&mut app, "play_media", "6")?;
+    assert_eq!(app.message_id.as_deref(), Some("6"));
+    app.stop()?;
+
+    let previous = cache::last_clear_ms(&app.cache_marker).unwrap();
+    app.clean_at = None;
+    send(&mut app, "play_media", "4")?;
+    app.expires = Some(Instant::now());
+    app.tick()?;
+    assert!(!app.active);
+    let before = Instant::now();
+    app.handle(Event::CacheCleared(false))?;
+    drain(&mut app)?;
+    assert_eq!(app.message_id.as_deref(), Some("4"));
+    assert_eq!(cache::last_clear_ms(&app.cache_marker), Some(previous));
+    let due = app.clean_at.unwrap();
+    let hour = Duration::from_secs(3600);
+    assert!((before + hour..=Instant::now() + hour).contains(&due));
+    app.form(json!("cache"))?;
+    assert!(app.clean_at.is_some_and(|t| t <= Instant::now()));
     Ok(())
 }
 
@@ -479,7 +580,7 @@ fn web_playback(url: &str) -> Result<()> {
             .SetIsMuted(true)?;
         SetLayeredWindowAttributes(app.desktop.overlay, COLORREF(0), 0, LWA_ALPHA)?;
     }
-    until(&mut app, &rx, |a| a.ready)?;
+    until(&mut app, &rx, |a| a.ready && a.clean_at.is_some())?;
     let raw = json!({"type":"play_media","url":url,"author":"Test"}).to_string();
     let chat = media::parse(&raw).unwrap();
     let gif = matches!(chat.media, Some(Media::Gif(_)));

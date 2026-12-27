@@ -16,7 +16,9 @@ Le portable utilise le [runtime Microsoft Edge WebView2](https://developer.micro
 
 Fermez l’ancienne version avant de lancer celle-ci, sinon les deux clients peuvent recevoir le même message et se disputer les raccourcis. Les réglages existants sont relus dans `%APPDATA%\livechat-overlay\settings.json`. Les changements s’appliquent en direct et sont enregistrés après une courte pause. Un fichier JSON illisible est préservé. En cas d’erreur persistante, sauvegardez ce fichier et corrigez-le ou renommez-le, application fermée.
 
-Le lancement à l’ouverture de session devient facultatif. Placez le portable dans son dossier définitif avant de cocher l’option. Elle associe l’entrée Windows `livechat-overlay` à cet exécutable. Si l’ancienne version utilise une autre entrée de démarrage, désactivez-la dans Windows. La remise à zéro de l’affichage et du son ne modifie pas le démarrage.
+**Placez le portable dans son dossier définitif avant de le lancer.** Si l’ancien démarrage Windows est actif, la version optimisée le transfère vers ce fichier. Elle reconnaît les deux noms `livechat-overlay 1.0.0.exe` et `livechat-overlay.exe` sous l’entrée `electron.app.Electron`. Elle vérifie la nouvelle entrée `livechat-overlay` avant de retirer l’ancienne.
+
+Le transfert respecte les désactivations dans Windows et dans les anciens réglages. Il laisse les autres applications et copies portables intactes. Si vous aviez renommé l’ancien fichier, vérifiez les applications de démarrage dans Windows. La case de la configuration permet de gérer le démarrage de cette copie. Rétablir les réglages d’affichage et de son ne modifie pas cette option.
 
 ### Raccourcis
 
@@ -86,7 +88,9 @@ cargo build --release --locked
 
 Le binaire est généré dans `target\release\livechat-overlay.exe`. La configuration Cargo lie le runtime C de façon statique pour Windows x64. Le cache WebView2 est distinct des réglages et se trouve dans `%LOCALAPPDATA%\livechat-overlay\WebView2`.
 
-L’overlay demande le nettoyage du cache disque WebView2 au premier moment libre puis toutes les semaines. **Vider le cache des médias** attend aussi la fin de la lecture en cours. Les cookies, le stockage local, les réglages et l’ancien cache Electron sont conservés.
+L’overlay vide le cache disque WebView2 au premier moment libre puis chaque semaine. La configuration affiche la date et l’heure du dernier nettoyage réussi. Après un échec, un nouvel essai est prévu dans une heure. **Vider le cache des médias** permet de le demander plus tôt. Le nettoyage attend toujours la fin de la lecture. Les cookies, le stockage local, les réglages et l’ancien cache Electron sont conservés.
+
+Si un média arrive pendant le nettoyage, la lecture attend la fin de l’opération, même en cas d’échec. En cas d’envois successifs, seul le dernier est retenu. Sa suppression dans Discord, la commande d’arrêt ou un aperçu annulent la lecture en attente.
 
 Le workflow Windows vérifie le formatage, Clippy, les tests hors ligne et la compilation optimisée. Chaque push exécuté par GitHub Actions produit une archive `livechat-overlay-windows-x64` disponible pendant 14 jours.
 
@@ -100,12 +104,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-Les tests par défaut utilisent un faux bot local et des données de test. Les contrôles suivants nécessitent un bureau Windows interactif ou un accès réseau. Lancez-les séparément depuis un terminal sans `LIVECHAT_TOKEN`. Ils laissent les réglages réels et le démarrage Windows intacts.
+Les tests par défaut utilisent un faux bot local et des données de test. Le transfert du démarrage se teste dans deux clés volatiles du registre, hors des entrées de démarrage réelles. Les contrôles suivants nécessitent un bureau Windows interactif ou un accès réseau. Lancez-les séparément depuis un terminal sans `LIVECHAT_TOKEN`. Ils laissent les réglages réels et le démarrage Windows intacts.
 
 ```powershell
 cargo test --locked desktop_smoke -- --ignored
 cargo test --locked desktop_transparency -- --ignored
 cargo test --locked tray_smoke -- --ignored
+cargo test --locked cache_during_playback_requests -- --ignored
 cargo test --locked gif_playback -- --ignored
 cargo test --locked twitter_playback -- --ignored
 cargo test --locked youtube_playback -- --ignored
@@ -115,6 +120,8 @@ cargo test --locked production_bot -- --ignored
 ```
 
 Le premier test vérifie les réglages, la sauvegarde, le cache différé, les états du bot, la suppression d’une image et un lecteur YouTube simulé. Il produit `target\test-profile\configuration.png`. Le deuxième contrôle la transparence, le passage des clics et la croix dans les quatre coins sur un écran actif et dégagé. Le troisième crée brièvement l’icône et tente d’enregistrer les sept raccourcis. Fermez toute autre instance pour éviter les conflits.
+
+`cache_during_playback_requests` simule la fin du nettoyage pour contrôler les arrivées, annulations, suppressions et reprises de lecture, ainsi que le délai de reprise après échec.
 
 `gif_playback` vérifie les dimensions des images reçues des trois services. Les quatre tests vidéo chargent des vidéos publiques avec le son coupé dans un profil WebView2 isolé. Ils vérifient que le temps de lecture progresse après le passage du volume à 90 %. Pour changer de vidéo, utilisez la variable d’environnement correspondante (`TWITTER_URL`, `YOUTUBE_URL`, `TIKTOK_URL` ou `INSTAGRAM_URL`). Un refus de lecture du service fait échouer le test.
 

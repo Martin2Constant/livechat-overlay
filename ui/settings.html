@@ -46,7 +46,8 @@ input[type=checkbox] { width:17px; height:17px; accent-color:#f4d46d; margin:0; 
 .keys { display: grid; grid-template-columns: auto auto auto auto; gap: 7px 14px; font-size: 12px; color: #a3afc4; }
 kbd { font: 11px 'Segoe UI', sans-serif; color: #e1e7f1; }
 footer { display: flex; align-items: center; margin-top: 12px; gap: 10px; }
-#status { margin-right: auto; font-size: 12px; color: #a8d8b7; }
+.feedback { margin-right: auto; font-size: 12px; color: #a3afc4; }
+#status { display: block; color: #a8d8b7; }
 #status.error { color: #ffaaa6; }
 .quiet { background: transparent; font-size: 12px; }
 @media(max-width: 800px), (max-height: 740px) { body { padding: 14px; } .panel { padding: 14px; } main { gap: 14px; } .field { margin: 11px 0; } .label { margin-bottom: 6px; } }
@@ -79,7 +80,7 @@ footer { display: flex; align-items: center; margin-top: 12px; gap: 10px; }
 </section>
 </main>
 <section class="panel shortcuts"><h2 style="margin:0">Raccourcis</h2><div class="keys"><span>Configuration</span><kbd>Ctrl + Alt + O</kbd><span>Arrêter le média</span><kbd>Ctrl + Alt + X</kbd><span>Taille / volume</span><kbd>Ctrl + Alt + ↑ ↓ / ← →</kbd><span>Position</span><kbd>Ctrl + Alt + P</kbd></div></section>
-<footer><span id="status" role="status" aria-live="polite">Chargement des réglages…</span><button id="cache" class="quiet" disabled>Vider le cache des médias</button><button id="reset" class="quiet" disabled>Rétablir les valeurs par défaut</button></footer>
+<footer><div class="feedback"><span id="status" role="status" aria-live="polite">Chargement des réglages…</span><span id="cache-date"></span></div><button id="cache" class="quiet" aria-describedby="cache-date" disabled>Vider le cache des médias</button><button id="reset" class="quiet" disabled>Rétablir les valeurs par défaut</button></footer>
 <script src="form.js"></script>
 </body>
 </html>
