@@ -1,0 +1,195 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod autorun;
+mod desktop;
+mod media;
+mod settings;
+mod socket;
+mod tray;
+mod webview;
+
+use std::{
+    env,
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    time::Instant,
+};
+
+use anyhow::{Context, Result};
+use serde_json::Value;
+use windows::{
+    Win32::{
+        Foundation::*,
+        System::{Com::*, Threading::*},
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    },
+    core::{HSTRING, w},
+};
+
+use app::App;
+use tray::Action;
+use webview::Page;
+
+enum Event {
+    Action(Action),
+    Resize,
+    Screen,
+    Browser(Page, Value),
+    Failed(Page),
+    Connection(bool),
+    Message,
+    Resolved(u64, Option<String>),
+}
+
+#[derive(Clone)]
+struct Bus {
+    tx: mpsc::Sender<Event>,
+    thread: u32,
+    pending: Arc<Mutex<Option<media::Chat>>>,
+}
+
+impl Bus {
+    fn new() -> (Self, mpsc::Receiver<Event>) {
+        let (tx, rx) = mpsc::channel();
+        (
+            Self {
+                tx,
+                thread: unsafe { GetCurrentThreadId() },
+                pending: Default::default(),
+            },
+            rx,
+        )
+    }
+
+    fn send(&self, event: Event) {
+        if self.tx.send(event).is_ok() {
+            unsafe {
+                let _ = PostThreadMessageW(self.thread, WM_APP, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    fn receive(&self, event: socket::Event) {
+        match event {
+            socket::Event::Connected => self.send(Event::Connection(true)),
+            socket::Event::Disconnected => self.send(Event::Connection(false)),
+            socket::Event::Message(raw) => {
+                // Un seul message en attente, même si le bot envoie une rafale pendant le rendu.
+                if let Some(chat) = media::parse(&raw)
+                    && self
+                        .pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .replace(chat)
+                        .is_none()
+                {
+                    self.send(Event::Message);
+                }
+            }
+        }
+    }
+
+    fn latest(&self) -> Option<media::Chat> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+}
+
+#[test]
+fn bursts_keep_only_the_last_valid_message() {
+    let (bus, rx) = Bus::new();
+    for text in ["old", "new"] {
+        bus.receive(socket::Event::Message(
+            serde_json::json!({"type":"play_media","text":text}).to_string(),
+        ));
+    }
+    bus.receive(socket::Event::Message("invalid".into()));
+    assert!(matches!(rx.try_recv(), Ok(Event::Message)));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(bus.latest().unwrap().text, "new");
+}
+
+fn pump(deadline: Option<Instant>) -> Result<bool> {
+    let ms = deadline.map_or(INFINITE, |t| {
+        t.saturating_duration_since(Instant::now()).as_millis() as u32
+    });
+    unsafe {
+        if MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED {
+            return Err(windows::core::Error::from_thread().into());
+        }
+        let mut msg = MSG::default();
+        if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_QUIT {
+                return Ok(false);
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(true)
+}
+
+fn run() -> Result<()> {
+    let _instance = unsafe {
+        let mutex = CreateMutexW(None, false, w!("Local\\LivechatOverlay.Desktop"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Ok(());
+        }
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(w!(
+            "com.github.martin2constant.livechat-overlay"
+        ))?;
+        mutex
+    };
+    let folder = |key| -> Result<_> {
+        Ok(
+            PathBuf::from(env::var_os(key).context("Dossier Windows inaccessible")?)
+                .join("livechat-overlay"),
+        )
+    };
+    let (bus, rx) = Bus::new();
+    let mut app = App::new(
+        bus,
+        folder("APPDATA")?.join("settings.json"),
+        folder("LOCALAPPDATA")?.join("WebView2"),
+        false,
+    )?;
+    loop {
+        let mut count = 0;
+        for event in rx.try_iter().take(32) {
+            count += 1;
+            if matches!(event, Event::Action(Action::Quit)) {
+                return app.flush();
+            }
+            app.handle(event)?;
+        }
+        let deadline = app.tick()?;
+        if !pump(if count == 32 {
+            Some(Instant::now())
+        } else {
+            deadline
+        })? {
+            return app.flush();
+        }
+    }
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn main() {
+    if let Err(error) = run() {
+        let text = format!("{error:#}");
+        eprintln!("{text}");
+        unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(text),
+                w!("Livechat Overlay"),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+}
