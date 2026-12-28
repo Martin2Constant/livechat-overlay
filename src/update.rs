@@ -66,6 +66,9 @@ fn github_url(raw: &Value) -> Option<String> {
 }
 
 fn newer(release: &Value, current: &str) -> Result<Option<Update>> {
+    if release["draft"] == true || release["prerelease"] == true {
+        return Ok(None);
+    }
     let tag = release["tag_name"]
         .as_str()
         .context("Tag GitHub absent")?
@@ -74,15 +77,7 @@ fn newer(release: &Value, current: &str) -> Result<Option<Update>> {
     if published <= parse_version(current).context("Version installée non reconnue")? {
         return Ok(None);
     }
-    Ok(published_update(release, tag))
-}
-
-fn published_update(release: &Value, tag: &str) -> Option<Update> {
-    if release["draft"] == true || release["prerelease"] == true {
-        return None;
-    }
-    // Uniquement l’exécutable x64 au nom attendu, sinon une archive, sinon la page. Un autre
-    // .exe pourrait viser une autre architecture.
+    // Une release peut aussi contenir les symboles de débogage ou une autre architecture.
     let pick = |wanted: fn(&str) -> bool| {
         release["assets"].as_array()?.iter().find_map(|asset| {
             let usable = wanted(&asset["name"].as_str()?.to_ascii_lowercase())
@@ -91,9 +86,15 @@ fn published_update(release: &Value, tag: &str) -> Option<Update> {
             usable.then(|| github_url(&asset["browser_download_url"]))?
         })
     };
-    let download =
-        pick(|name| name == "livechat-overlay.exe").or_else(|| pick(|name| name.ends_with(".zip")));
-    Some(Update {
+    let download = pick(|name| name == "livechat-overlay.exe").or_else(|| {
+        pick(|name| {
+            matches!(
+                name,
+                "livechat-overlay-windows-x64.zip" | "livechat-overlay.zip" | "livechat.zip"
+            )
+        })
+    });
+    Ok(Some(Update {
         version: tag.trim_start_matches(['v', 'V']).to_owned(),
         notes: release["body"]
             .as_str()
@@ -106,7 +107,7 @@ fn published_update(release: &Value, tag: &str) -> Option<Update> {
         url: download
             .or_else(|| github_url(&release["html_url"]))
             .unwrap_or_else(|| PAGE.to_owned()),
-    })
+    }))
 }
 
 async fn latest() -> Result<Value> {
@@ -339,6 +340,11 @@ mod tests {
             release["assets"][2][key] = value;
             assert!(url(&release).ends_with("/Livechat.zip"), "{key}");
         }
+        release["assets"][2]["size"] = json!(0);
+        release["assets"][0]["name"] = json!("livechat-overlay-arm64.zip");
+        assert!(url(&release).ends_with("/tag/v3.1"));
+        release["assets"][0]["name"] = json!("livechat-overlay-windows-x64.zip");
+        assert!(url(&release).ends_with("/Livechat.zip"));
         release["assets"] = json!([]);
         assert!(url(&release).ends_with("/tag/v3.1"));
         assert!(!newer(&release, "3.0.0").unwrap().unwrap().direct);

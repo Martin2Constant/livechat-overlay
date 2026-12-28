@@ -58,9 +58,9 @@ enum Event {
     Watch,
     Browser(Page, Value),
     Failed(Page),
-    CacheCleared(bool),
+    CacheCleared(Instant, bool),
     Connection(Connection),
-    Message,
+    Message(u64),
     Delete(String),
     Resolved(u64, Option<media::Media>),
 }
@@ -68,7 +68,7 @@ enum Event {
 #[derive(Default)]
 struct Pending {
     chat: Option<media::Chat>,
-    notifications: usize,
+    generation: u64,
 }
 
 #[derive(Clone)]
@@ -140,7 +140,7 @@ impl Bus {
                             {
                                 pending.chat = None;
                             }
-                            self.send(Event::Delete(id.to_owned()));
+                            self.enqueue(Event::Delete(id.to_owned()));
                         }
                     }
                     _ => {
@@ -149,8 +149,8 @@ impl Bus {
                             let mut pending =
                                 self.pending.lock().unwrap_or_else(|e| e.into_inner());
                             if pending.chat.replace(chat).is_none() {
-                                pending.notifications += 1;
-                                self.enqueue(Event::Message);
+                                pending.generation += 1;
+                                self.enqueue(Event::Message(pending.generation));
                             }
                         }
                     }
@@ -159,15 +159,10 @@ impl Bus {
         }
     }
 
-    fn message_received(&self) {
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        pending.notifications = pending.notifications.saturating_sub(1);
-    }
-
-    fn latest(&self) -> Option<media::Chat> {
+    fn latest(&self, generation: u64) -> Option<media::Chat> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         // Une ancienne notification ne doit pas consommer le message du lot suivant.
-        if pending.notifications != 0 {
+        if pending.generation != generation {
             return None;
         }
         pending.chat.take()
@@ -183,10 +178,9 @@ fn bursts_keep_only_the_last_valid_message() {
         ));
     }
     bus.receive(socket::Event::Message("invalid".into()));
-    assert!(matches!(rx.try_recv(), Ok(Event::Message)));
-    bus.message_received();
+    assert!(matches!(rx.try_recv(), Ok(Event::Message(1))));
     assert!(rx.try_recv().is_err());
-    assert_eq!(bus.latest().unwrap().text, "new");
+    assert_eq!(bus.latest(1).unwrap().text, "new");
 }
 
 #[test]
@@ -205,13 +199,11 @@ fn stop_and_preview_cancel_only_earlier_messages() {
         send("ancien");
         bus.send(action);
         send("nouveau");
-        assert!(matches!(rx.try_recv(), Ok(Event::Message)));
-        bus.message_received();
-        assert!(bus.latest().is_none());
+        assert!(matches!(rx.try_recv(), Ok(Event::Message(1))));
+        assert!(bus.latest(1).is_none());
         rx.try_recv().unwrap();
-        assert!(matches!(rx.try_recv(), Ok(Event::Message)));
-        bus.message_received();
-        assert_eq!(bus.latest().unwrap().text, "nouveau");
+        assert!(matches!(rx.try_recv(), Ok(Event::Message(2))));
+        assert_eq!(bus.latest(2).unwrap().text, "nouveau");
     }
 }
 
@@ -229,9 +221,8 @@ fn bot_control_messages_are_typed_and_cancel_pending_media() {
     ));
     receive(r#"{"type":"play_media","text":"effacé","messageId":"123"}"#);
     receive(r#"{"type":"delete_media","messageId":"123"}"#);
-    assert!(matches!(rx.try_recv(), Ok(Event::Message)));
-    bus.message_received();
-    assert!(bus.latest().is_none());
+    assert!(matches!(rx.try_recv(), Ok(Event::Message(1))));
+    assert!(bus.latest(1).is_none());
     assert!(matches!(rx.try_recv(), Ok(Event::Delete(id)) if id == "123"));
 }
 

@@ -35,7 +35,7 @@ Le transfert respecte les désactivations dans Windows et dans les anciens régl
 
 Environ 15 secondes après son lancement, puis toutes les six heures, l’application optimisée consulte la dernière release GitHub du dépôt. Si son tag est plus récent que la version installée, une fenêtre propose trois choix.
 
-- **Oui** ouvre dans le navigateur le fichier `livechat-overlay.exe` de la release, sinon le `.zip`, sinon sa page. Quittez ensuite l’application et remplacez l’ancien fichier. Les réglages sont conservés.
+- **Oui** ouvre dans le navigateur le fichier `livechat-overlay.exe` de la release, une archive compatible ou la page de téléchargement. Quittez ensuite l’application et remplacez l’ancien fichier. Les réglages sont conservés.
 - **Non** ignore cette version. La suivante sera proposée.
 - **Annuler** reporte la proposition au prochain lancement.
 
@@ -55,9 +55,9 @@ Le menu de l’icône propose les mêmes commandes et signale les raccourcis dé
 
 ## Discord et médias
 
-Dans le salon **#livechat**, envoyez directement une image, une vidéo ou un lien HTTP(S), avec ou sans légende. Seul le texte sans média exige la commande `!livechat`. La première pièce jointe compatible a priorité sur les liens. Sans pièce jointe compatible, le premier lien valide devient le média et le reste du message sert de légende.
+Dans le salon **#livechat**, envoyez directement une image, une vidéo, un message vocal, un fichier audio ou un lien HTTP(S), avec ou sans légende. Seul le texte sans média exige la commande `!livechat`. La première pièce jointe compatible a priorité sur les liens. Sans pièce jointe compatible, le premier lien valide devient le média et le reste du message sert de légende.
 
-Le [bot de la PR nº 3](https://github.com/Ridzen1/livechat/pull/3) exclut les spoilers du relais automatique, gère les suppressions et permet de protéger le flux par un secret. La [version précédente](https://github.com/Ridzen1/livechat/tree/4114a9b747a2a710c6bc7279c8c9fe5545572ffc) peut afficher les pièces jointes masquées. Vérifiez la version déployée avant de partager un contenu privé.
+Le [bot de la PR nº 3](https://github.com/Ridzen1/livechat/pull/3) exclut les spoilers du relais automatique, gère les suppressions et permet de protéger le flux par un secret. La [version précédente](https://github.com/Ridzen1/livechat/tree/88c64d7e72bdf8fb0d1d2dbbc6aed69a0284d811) peut relayer les pièces jointes masquées. Vérifiez la version déployée avant de partager un contenu privé.
 
 | Message Discord | Résultat attendu |
 |---|---|
@@ -65,7 +65,7 @@ Le [bot de la PR nº 3](https://github.com/Ridzen1/livechat/pull/3) exclut les s
 | `!livechat Bonjour les amis` | Texte seul |
 | `Voici la vidéo` avec des pièces jointes | Première image ou vidéo admissible avec la légende |
 | `!livechat https://giphy.com/gifs/confused-YsTs5ltWtEhnq` | GIF intégré |
-| `!livechat` avec un fichier audio, ou un lien direct vers un `.mp3` | Son seul, rien ne s’affiche |
+| Message vocal, fichier audio ou lien direct vers un `.mp3` | Son seul, rien ne s’affiche |
 | `!livechat !son https://x.com/…/status/…` | Son de la vidéo, sans image ni légende |
 
 Un son ne montre ni pseudo, ni légende, ni croix, même en cas d’échec. Arrêtez-le avec **Ctrl + Alt + X**. `!son` fonctionne avec les vidéos directes, Twitter/X, TikTok et Instagram. YouTube exige un lecteur visible, donc `!son` y est sans effet. L’envoi d’un fichier audio en pièce jointe suppose que le bot le relaie.
@@ -135,7 +135,7 @@ L’overlay repasse au premier plan toutes les cinq secondes sans prendre le foc
 2. Compilez avec `cargo build --release --locked`, ou récupérez l’archive du workflow Windows.
 3. Créez une release GitHub dont le tag est ce numéro, par exemple `3.0.0`, et joignez un seul exécutable x64, nommé exactement `livechat-overlay.exe`. Les autres `.exe` et les fichiers vides sont ignorés. Sa description apparaît dans la fenêtre de mise à jour.
 
-Le tag doit correspondre à la version compilée. S’il est plus élevé, l’application proposera sans fin la version déjà installée.
+Le tag doit correspondre à la version compilée. S’il est plus élevé, l’application proposera sans fin la version déjà installée. Sans exécutable disponible, les archives reconnues sont `livechat-overlay-windows-x64.zip`, `livechat-overlay.zip` et `Livechat.zip`. Pour tout autre nom, le client ouvre la page de la release.
 
 ## Vérifications
 
