@@ -111,6 +111,23 @@ impl Settings {
         })
     }
 
+    /// Garde les réglages modifiés depuis les valeurs par défaut et reprend les autres.
+    pub fn adopt(&mut self, saved: Self) {
+        let default = Self::default();
+        if self.volume == default.volume {
+            self.volume = saved.volume;
+        }
+        if self.scale == default.scale {
+            self.scale = saved.scale;
+        }
+        if self.position_index == default.position_index {
+            self.position_index = saved.position_index;
+        }
+        if self.youtube_format == default.youtube_format {
+            self.youtube_format = saved.youtube_format;
+        }
+    }
+
     pub fn apply(&mut self, change: Change) -> bool {
         match change {
             Change::Volume(v) if (0.0..=1.0).contains(&v) => self.volume = v,
@@ -166,6 +183,27 @@ mod tests {
         assert!(serde_json::from_value::<Change>(json!({"format":"wide"})).is_err());
         assert!(settings.apply(serde_json::from_value(json!("reset")).unwrap()));
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn repaired_settings_keep_recent_changes() {
+        let mut settings = Settings::default();
+        settings.apply(Change::Position(2));
+        settings.adopt(Settings {
+            volume: 0.4,
+            scale: 0.9,
+            position_index: 1,
+            youtube_format: Format::Portrait,
+        });
+        assert_eq!(
+            settings,
+            Settings {
+                volume: 0.4,
+                scale: 0.9,
+                position_index: 2,
+                youtube_format: Format::Portrait,
+            }
+        );
     }
 
     #[test]

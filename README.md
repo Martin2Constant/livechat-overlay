@@ -35,7 +35,7 @@ Le transfert respecte les désactivations dans Windows et dans les anciens régl
 
 Environ 15 secondes après son lancement, puis toutes les six heures, l’application optimisée consulte la dernière release GitHub du dépôt. Si son tag est plus récent que la version installée, une fenêtre propose trois choix.
 
-- **Oui** ouvre dans le navigateur le fichier `.exe` de la release, sinon le `.zip`, sinon sa page. Quittez ensuite l’application et remplacez l’ancien fichier. Les réglages sont conservés.
+- **Oui** ouvre dans le navigateur le fichier `livechat-overlay.exe` de la release, sinon le `.zip`, sinon sa page. Quittez ensuite l’application et remplacez l’ancien fichier. Les réglages sont conservés.
 - **Non** ignore cette version. La suivante sera proposée.
 - **Annuler** reporte la proposition au prochain lancement.
 
@@ -123,7 +123,7 @@ L’overlay repasse au premier plan toutes les cinq secondes sans prendre le foc
 
 1. Augmentez `version` dans `Cargo.toml`, puis lancez `cargo check` pour mettre à jour `Cargo.lock`.
 2. Compilez avec `cargo build --release --locked`, ou récupérez l’archive du workflow Windows.
-3. Créez une release GitHub dont le tag est ce numéro, par exemple `3.0.0`, et joignez `livechat-overlay.exe`. Sa description apparaît dans la fenêtre de mise à jour.
+3. Créez une release GitHub dont le tag est ce numéro, par exemple `3.0.0`, et joignez un seul exécutable x64, nommé exactement `livechat-overlay.exe`. Les autres `.exe` et les fichiers vides sont ignorés. Sa description apparaît dans la fenêtre de mise à jour.
 
 Le tag doit correspondre à la version compilée. S’il est plus élevé, l’application proposera sans fin la version déjà installée.
 
@@ -144,6 +144,7 @@ cargo test --locked tray_smoke -- --ignored
 cargo test --locked cache_during_playback_requests -- --ignored
 cargo test --locked view_recovers_after_a_crash_or_a_freeze -- --ignored
 cargo test --locked overlay_returns_to_the_front -- --ignored
+cargo test --locked late_signals_and_repaired_settings -- --ignored
 cargo test --locked gif_playback -- --ignored
 cargo test --locked twitter_playback -- --ignored
 cargo test --locked youtube_playback -- --ignored

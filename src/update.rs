@@ -73,16 +73,18 @@ fn newer(release: &Value, current: &str) -> Option<Update> {
     if parse_version(tag)? <= parse_version(current)? {
         return None;
     }
-    // L’exécutable portable, sinon une archive, sinon la page de la version.
-    let download = [".exe", ".zip"].iter().find_map(|extension| {
+    // Uniquement l’exécutable x64 au nom attendu, sinon une archive, sinon la page. Un autre
+    // .exe pourrait viser une autre architecture.
+    let pick = |wanted: fn(&str) -> bool| {
         release["assets"].as_array()?.iter().find_map(|asset| {
-            asset["name"]
-                .as_str()?
-                .to_ascii_lowercase()
-                .ends_with(extension)
-                .then(|| github_url(&asset["browser_download_url"]))?
+            let usable = wanted(&asset["name"].as_str()?.to_ascii_lowercase())
+                && asset["size"].as_u64().is_some_and(|size| size > 0)
+                && asset["state"] == "uploaded";
+            usable.then(|| github_url(&asset["browser_download_url"]))?
         })
-    });
+    };
+    let download =
+        pick(|name| name == "livechat-overlay.exe").or_else(|| pick(|name| name.ends_with(".zip")));
     Some(Update {
         version: tag.trim_start_matches(['v', 'V']).to_owned(),
         notes: release["body"]
@@ -246,8 +248,9 @@ mod tests {
             "tag_name": "v3.1", "body": " Corrections ", "draft": false, "prerelease": false,
             "html_url": format!("{base}/tag/v3.1"),
             "assets": [
-                {"name":"Livechat.zip", "browser_download_url":format!("{base}/download/v3.1/Livechat.zip")},
-                {"name":"Livechat-Overlay.EXE", "browser_download_url":format!("{base}/download/v3.1/livechat-overlay.exe")}
+                {"name":"Livechat.zip", "size":10, "state":"uploaded", "browser_download_url":format!("{base}/download/v3.1/Livechat.zip")},
+                {"name":"livechat-overlay-arm64.exe", "size":10, "state":"uploaded", "browser_download_url":format!("{base}/download/v3.1/livechat-overlay-arm64.exe")},
+                {"name":"Livechat-Overlay.EXE", "size":10, "state":"uploaded", "browser_download_url":format!("{base}/download/v3.1/livechat-overlay.exe")}
             ]
         })
     }
@@ -291,8 +294,18 @@ mod tests {
         let mut release = release();
         let url = |release: &Value| newer(release, "3.0.0").unwrap().url;
         assert!(url(&release).ends_with("/livechat-overlay.exe"));
-        release["assets"][1]["browser_download_url"] = json!("https://github.com.evil.test/a.exe");
-        assert!(url(&release).ends_with("/Livechat.zip"));
+        for (key, value) in [
+            ("size", json!(0)),
+            ("state", json!("starter")),
+            (
+                "browser_download_url",
+                json!("https://github.com.evil.test/a.exe"),
+            ),
+        ] {
+            let mut release = release.clone();
+            release["assets"][2][key] = value;
+            assert!(url(&release).ends_with("/Livechat.zip"), "{key}");
+        }
         release["assets"] = json!([]);
         assert!(url(&release).ends_with("/tag/v3.1"));
         assert!(!newer(&release, "3.0.0").unwrap().direct);

@@ -11,6 +11,7 @@ use windows::core::Interface;
 use crate::{Bus, Event};
 
 pub const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const TIMEOUT: Duration = Duration::from_secs(20);
 pub const RETRY: Duration = Duration::from_secs(60 * 60);
 
 pub fn record(marker: &Path) -> std::io::Result<()> {
