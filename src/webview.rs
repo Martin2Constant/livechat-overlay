@@ -36,7 +36,9 @@ fn asset(page: Page, uri: &str) -> Option<(&'static str, &'static [u8])> {
         (Page::Overlay(_), "") => Some((html, include_bytes!("../ui/overlay.html"))),
         (Page::Overlay(_), "player.js") => Some((js, include_bytes!("../ui/player.js"))),
         #[cfg(test)]
-        (Page::Overlay(_), "fixture.png") => Some(("image/png", include_bytes!("../icon.png"))),
+        (Page::Overlay(_), "fixture.png") => {
+            Some(("image/png", include_bytes!("../assets/icon.png")))
+        }
         #[cfg(test)]
         (Page::Overlay(_), "silence.wav") => {
             Some(("audio/wav", include_bytes!("../test/silence.wav")))

@@ -117,6 +117,8 @@ L’overlay vide le cache disque WebView2 au premier moment libre puis chaque se
 
 Si un média arrive pendant le nettoyage, la lecture attend la fin de l’opération, même en cas d’échec. En cas d’envois successifs, seul le dernier est retenu. Sa suppression dans Discord, la commande d’arrêt ou un aperçu annulent la lecture en attente.
 
+Le logo se trouve dans `assets/`. `icon.svg` est le dessin principal et `icon-small.svg` sa version simplifiée pour les tailles de 24 pixels et moins. `icon.ico` réunit toutes les tailles, incorporées à l’exécutable par `build.rs`.
+
 Le workflow Windows vérifie le formatage, Clippy, les tests hors ligne et la compilation optimisée. Seules les exécutions déclenchées par un push publient l’archive.
 
 Rust gère Win32, les raccourcis, la zone de notification, la connexion au bot, les réglages, la résolution des liens et le cycle de vie des médias. Les fichiers de `ui/` sont incorporés à l’exécutable. WebView2 affiche le HTML et les deux adaptateurs JavaScript relient le DOM et l’API du lecteur aux commandes Rust. Une origine virtuelle interceptée en mémoire fournit le contexte du lecteur sans ouvrir de serveur HTTP local. Seules les demandes vidéo vers `video.twimg.com` reçoivent un en-tête `Referer` vide.
