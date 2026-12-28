@@ -314,6 +314,7 @@ fn desktop_smoke() -> Result<()> {
         text: String::new(),
         avatar: None,
         media: Some(Media::Image(format!("{}fixture.png", webview::ORIGIN))),
+        sound: false,
     })?;
     until(&mut app, &rx, |a| !a.loading && a.active).context("Image")?;
     assert_eq!(eval(&app.overlay, "media.firstChild.naturalWidth")?, 256);
@@ -455,6 +456,46 @@ fn late_signals_and_repaired_settings() -> Result<()> {
         eval(&a.overlay, "byId('text').textContent").unwrap() == "Conservé"
     })?;
     app.stop()
+}
+
+#[test]
+#[ignore = "Bureau Windows interactif et WebView2"]
+fn sound_plays_with_nothing_on_screen() -> Result<()> {
+    let (mut app, rx) = desktop()?;
+    until(&mut app, &rx, |a| a.ready && a.clean_at.is_some())?;
+    let chat = |file: &str| Chat {
+        message_id: None,
+        author: "Alice".into(),
+        text: "Légende".into(),
+        avatar: None,
+        media: Some(Media::Audio(format!("{}{file}", webview::ORIGIN))),
+        sound: true,
+    };
+    app.show(chat("silence.wav"))?;
+    until(&mut app, &rx, |a| {
+        a.active
+            && a.expires.is_none()
+            && eval(
+                &a.overlay,
+                "media.querySelector('audio')?.currentTime > 0.2",
+            )
+            .unwrap()
+                == true
+    })
+    .context("Lecture du son")?;
+    assert_eq!(eval(&app.overlay, "widget.hidden")?, true);
+    assert!(!unsafe { IsWindowVisible(app.desktop.stop) }.as_bool());
+    app.change(Change::Volume(0.4))?;
+    until(&mut app, &rx, |a| {
+        eval(&a.overlay, "media.querySelector('audio').volume").unwrap() == 0.4
+    })?;
+    until(&mut app, &rx, |a| !a.active).context("Fin du son")?;
+    // Un échec reste discret lui aussi.
+    app.show(chat("absent.wav"))?;
+    until(&mut app, &rx, |a| !a.active).context("Son introuvable")?;
+    assert!(app.expires.is_none());
+    assert_eq!(eval(&app.overlay, "widget.hidden")?, true);
+    Ok(())
 }
 
 #[test]

@@ -19,7 +19,7 @@ function clear() {
     clearInterval(captions);
     try { player?.destroy(); } catch { /* L’iframe peut avoir été fermée par le lecteur. */ }
     player = null;
-    const video = media.querySelector('video');
+    const video = media.querySelector('video,audio');
     if (video) {
         video.pause();
         video.removeAttribute('src');
@@ -86,8 +86,8 @@ async function play(source, token) {
             }
         });
         player.getIframe().setAttribute('allow', 'autoplay; encrypted-media; fullscreen');
-    } else if (source.Video) {
-        const video = document.createElement('video');
+    } else if (source.Video || source.Audio) {
+        const video = document.createElement(source.Audio ? 'audio' : 'video');
         video.volume = volume;
         video.playsInline = true;
         video.onerror = fail;
@@ -96,7 +96,7 @@ async function play(source, token) {
         video.onpause = () => { if (!video.ended) report('waiting'); };
         video.onwaiting = () => report('waiting');
         video.onstalled = () => { if (video.readyState < 3) report('waiting'); };
-        video.src = source.Video;
+        video.src = source.Video || source.Audio;
         media.append(video);
         await video.play();
     } else {
@@ -123,7 +123,7 @@ chrome.webview.addEventListener('message', ({ data }) => {
         widget.style.cssText = '--corner:' + data.corner + ';' + y + ':10px;' + x + ':10px;text-align:' + x +
             ';align-items:' + (x === 'right' ? 'flex-end' : 'flex-start');
         media.style.cssText = '--ratio:' + data.ratio + ';--min:' + data.min + 'px;--max:' + data.max + 'px';
-        const video = media.querySelector('video');
+        const video = media.querySelector('video,audio');
         if (video) video.volume = volume;
         if (player) {
             try { player.setVolume?.(Math.round(volume * 100)); }
@@ -148,7 +148,8 @@ chrome.webview.addEventListener('message', ({ data }) => {
             avatar.hidden = false;
         }
         author.classList.toggle('active', data.active);
-        widget.hidden = false;
+        // Un son seul se joue dans un cadre masqué.
+        widget.hidden = !!data.sound;
         bounds();
     }
     if (data.source && data.id === id) {

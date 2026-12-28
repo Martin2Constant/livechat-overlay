@@ -22,6 +22,8 @@ jobs:
           cargo test --locked overlay_returns_to_the_front -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked late_signals_and_repaired_settings -- --ignored
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked sound_plays_with_nothing_on_screen -- --ignored
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'

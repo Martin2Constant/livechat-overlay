@@ -96,6 +96,7 @@ pub struct App {
     active: bool,
     message_id: Option<String>,
     short: bool,
+    sound: bool,
     resolving: Option<JoinHandle<()>>,
     expires: Option<Instant>,
     loading: bool,
@@ -150,6 +151,7 @@ impl App {
             active: false,
             message_id: None,
             short: false,
+            sound: false,
             resolving: None,
             expires: Some(Instant::now() + Duration::from_secs(30)),
             loading: false,
@@ -482,6 +484,7 @@ impl App {
         self.active = false;
         self.message_id = None;
         self.short = false;
+        self.sound = false;
         self.expires = None;
         self.loading = false;
         self.instagram = None;
@@ -514,6 +517,11 @@ impl App {
     }
 
     fn error(&mut self, message: &str) -> Result<()> {
+        // Un son ne doit rien afficher, même en cas d’échec.
+        if self.sound {
+            eprintln!("[Son] {message}");
+            return self.stop();
+        }
         self.notice("MÉDIA", message, 5)
     }
 
@@ -524,12 +532,14 @@ impl App {
         self.active = true;
         self.message_id = chat.message_id.take();
         let media = chat.media.take();
+        self.sound = chat.sound;
         self.short = matches!(media, Some(Media::YouTube { portrait: true, .. }));
         self.timer(30, true);
         let mut data = layout(&self.settings, self.short);
         data["id"] = json!(id);
         data["show"] = json!(chat);
-        data["active"] = json!(true);
+        data["active"] = json!(!self.sound);
+        data["sound"] = json!(self.sound);
         match media {
             None => self.timer(10, false),
             Some(Media::Invalid) => return self.error("Adresse du média invalide"),

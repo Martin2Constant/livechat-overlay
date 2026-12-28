@@ -63,6 +63,10 @@ Avec la [version synchronisée du bot Livechat](https://github.com/Martin2Consta
 | `!livechat Bonjour les amis` | Texte seul |
 | `!livechat Voici la vidéo` avec des pièces jointes | Première image ou vidéo admissible avec la légende |
 | `!livechat https://giphy.com/gifs/confused-YsTs5ltWtEhnq` | GIF intégré |
+| `!livechat` avec un fichier audio, ou un lien direct vers un `.mp3` | Son seul, rien ne s’affiche |
+| `!livechat !son https://x.com/…/status/…` | Son de la vidéo, sans image ni légende |
+
+Un son ne montre ni pseudo, ni légende, ni croix, même en cas d’échec. Arrêtez-le avec **Ctrl + Alt + X**. `!son` fonctionne avec les vidéos directes, Twitter/X, TikTok et Instagram. YouTube exige un lecteur visible, donc `!son` y est sans effet. L’envoi d’un fichier audio en pièce jointe suppose que le bot le relaie.
 
 L’ancienne version du bot nécessite toujours la commande. L’overlay reconstitue le texte si le premier mot a été placé dans `url`. Il peut retrouver un média connu au milieu du texte en l’absence de pièce jointe. Une page web ordinaire n’est pas un média lisible.
 
@@ -145,6 +149,7 @@ cargo test --locked cache_during_playback_requests -- --ignored
 cargo test --locked view_recovers_after_a_crash_or_a_freeze -- --ignored
 cargo test --locked overlay_returns_to_the_front -- --ignored
 cargo test --locked late_signals_and_repaired_settings -- --ignored
+cargo test --locked sound_plays_with_nothing_on_screen -- --ignored
 cargo test --locked gif_playback -- --ignored
 cargo test --locked twitter_playback -- --ignored
 cargo test --locked youtube_playback -- --ignored
