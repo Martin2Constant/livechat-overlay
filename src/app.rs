@@ -362,27 +362,37 @@ impl App {
         self.refresh()
     }
 
+    fn open_settings(&mut self) -> Result<()> {
+        if !self.ready {
+            return Ok(());
+        }
+        if self.config.is_none() {
+            self.config = Some(View::new(
+                &self.env,
+                self.desktop.config,
+                Page::Config,
+                self.bus.clone(),
+                None,
+            )?);
+        }
+        self.desktop.open_settings();
+        if let Some(view) = &self.config {
+            view.focus()?;
+        }
+        Ok(())
+    }
+
     fn action(&mut self, action: Action) -> Result<()> {
         self.reload();
         let step = |v: f64, up| ((v * 100.0).round() + if up { 10.0 } else { -10.0 }) / 100.0;
         let s = &self.settings;
         let (change, label, level) = match action {
             Action::Settings => {
-                if !self.ready {
-                    return Ok(());
-                }
-                if self.config.is_none() {
-                    self.config = Some(View::new(
-                        &self.env,
-                        self.desktop.config,
-                        Page::Config,
-                        self.bus.clone(),
-                        None,
-                    )?);
-                }
-                self.desktop.open_settings();
-                if let Some(view) = &self.config {
-                    view.focus()?;
+                if let Err(error) = self.open_settings() {
+                    eprintln!("[Configuration] {error:#}");
+                    self.config = None;
+                    self.desktop.hide_settings();
+                    self.post(json!({"osd":"CONFIGURATION INDISPONIBLE"}))?;
                 }
                 return Ok(());
             }
@@ -707,7 +717,10 @@ impl App {
                     self.config_post(json!({"error":true,"status":format!("{reason} Nouvel essai dans une heure.")}))?;
                 }
             }
-            Event::Message => self.media_pending = true,
+            Event::Message => {
+                self.bus.message_received();
+                self.media_pending = true;
+            }
             Event::Delete(id) => {
                 if self.message_id.as_deref() == Some(&id) {
                     self.stop()?;
@@ -716,6 +729,10 @@ impl App {
             Event::Connection(state) => {
                 let previous = self.connection;
                 self.connection = state;
+                // Une suppression Discord pendant la coupure ne sera pas rejouée.
+                if state.offline() && self.message_id.is_some() {
+                    self.stop()?;
+                }
                 self.connection()?;
                 if state == Connection::Unauthorized && previous != state {
                     self.post(json!({"osd":"ACCÈS REFUSÉ · VÉRIFIEZ LIVECHAT_TOKEN"}))?;

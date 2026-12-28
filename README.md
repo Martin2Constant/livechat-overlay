@@ -39,7 +39,7 @@ Environ 15 secondes après son lancement, puis toutes les six heures, l’applic
 - **Non** ignore cette version. La suivante sera proposée.
 - **Annuler** reporte la proposition au prochain lancement.
 
-**Rechercher une mise à jour…** dans le menu de l’icône lance la vérification à la demande. Les brouillons et les préversions ne sont jamais proposés.
+**Rechercher une mise à jour…** dans le menu de l’icône lance la vérification à la demande, y compris pour une version ignorée. Si une recherche est déjà en cours, si le numéro de version est illisible ou si le navigateur ne s’ouvre pas, un message vous en informe. Vous pouvez aussi consulter la [dernière version stable](https://github.com/Ridzen1/livechat-overlay/releases/latest). Les brouillons et les préversions ne sont jamais proposés.
 
 ### Raccourcis
 
@@ -55,13 +55,15 @@ Le menu de l’icône propose les mêmes commandes et signale les raccourcis dé
 
 ## Discord et médias
 
-Avec la [version synchronisée du bot Livechat](https://github.com/Martin2Constant/livechat/tree/c28d05e53e400a15c7d8a1be930e11dbe1b6a906), les liens HTTP ou HTTPS sont relayés automatiquement dans le salon **#livechat**. Le premier lien valide devient le média et le reste du message sert de légende. Les spoilers sont exclus du relais automatique. La commande reste nécessaire pour le texte seul et les fichiers joints.
+Dans le salon **#livechat**, envoyez directement une image, une vidéo ou un lien HTTP(S), avec ou sans légende. Seul le texte sans média exige la commande `!livechat`. La première pièce jointe compatible a priorité sur les liens. Sans pièce jointe compatible, le premier lien valide devient le média et le reste du message sert de légende.
+
+Le [bot de la PR nº 3](https://github.com/Ridzen1/livechat/pull/3) exclut les spoilers du relais automatique, gère les suppressions et permet de protéger le flux par un secret. La [version précédente](https://github.com/Ridzen1/livechat/tree/4114a9b747a2a710c6bc7279c8c9fe5545572ffc) peut afficher les pièces jointes masquées. Vérifiez la version déployée avant de partager un contenu privé.
 
 | Message Discord | Résultat attendu |
 |---|---|
 | `Regarde https://youtu.be/M7lc1UVf-VE?t=30 ici` | Vidéo à 30 secondes avec la légende « Regarde ici » |
 | `!livechat Bonjour les amis` | Texte seul |
-| `!livechat Voici la vidéo` avec des pièces jointes | Première image ou vidéo admissible avec la légende |
+| `Voici la vidéo` avec des pièces jointes | Première image ou vidéo admissible avec la légende |
 | `!livechat https://giphy.com/gifs/confused-YsTs5ltWtEhnq` | GIF intégré |
 | `!livechat` avec un fichier audio, ou un lien direct vers un `.mp3` | Son seul, rien ne s’affiche |
 | `!livechat !son https://x.com/…/status/…` | Son de la vidéo, sans image ni légende |
@@ -85,6 +87,8 @@ Le client écoute `wss://livechat-bot-0m01.onrender.com`. Le serveur diffuse un 
 ```
 
 `url` peut valoir `null`. Les champs `messageId` et `contentType` sont facultatifs. Le type MIME aide à lire un fichier sans extension. Une trame `{"type":"delete_media","messageId":"1234567890123456789"}` retire uniquement le contenu correspondant, même en attente de chargement. L’identifiant reste dans Rust. Une trame `{"type":"bot_status","online":false}` signale une perte de connexion à Discord, distincte d’une déconnexion du relais.
+
+En cas de coupure du relais ou de Discord, l’overlay retire le contenu identifié par le bot et annule les messages en attente. Cela évite de conserver un média supprimé hors connexion. Un aperçu local reste visible.
 
 ### Accès et confidentialité
 

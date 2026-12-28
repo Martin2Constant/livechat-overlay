@@ -571,11 +571,12 @@ fn cache_during_playback_requests() -> Result<()> {
     assert!(app.clean_at.unwrap() > Instant::now() + cache::WEEK / 2);
     app.stop()?;
 
-    for action in ["delete", "stop", "shortcut", "preview"] {
+    for action in ["delete", "stop", "shortcut", "preview", "disconnect"] {
         app.clean_at = None;
         send(&mut app, "play_media", "3")?;
         match action {
             "delete" => send(&mut app, "delete_media", "3")?,
+            "disconnect" => app.bus.receive(socket::Event::Disconnected),
             "shortcut" => app.bus.send(Event::Action(Action::Stop)),
             _ => app.bus.send(Event::Browser(Page::Config, json!(action))),
         }
@@ -592,7 +593,10 @@ fn cache_during_playback_requests() -> Result<()> {
     app.bus.send(Event::Action(Action::Stop));
     send(&mut app, "play_media", "6")?;
     assert_eq!(app.message_id.as_deref(), Some("6"));
-    app.stop()?;
+    app.bus.receive(socket::Event::Disconnected);
+    app.bus.receive(socket::Event::Connected);
+    drain(&mut app)?;
+    assert!(!app.active && app.message_id.is_none());
 
     let previous = cache::last_clear_ms(&app.cache_marker).unwrap();
     app.clean_at = None;
@@ -638,9 +642,10 @@ fn youtube(app: &mut App, events: &mpsc::Receiver<Event>) -> Result<()> {
     )?;
     app.change(Change::Scale(0.3))?;
     app.show(
-        media::parse(
-            r#"{"type":"play_media","url":"https://youtube.com/shorts/M7lc1UVf-VE?t=90"}"#,
-        )
+        media::parse_value(&json!({
+            "type":"play_media", "url":"https://youtube.com/shorts/M7lc1UVf-VE?t=90",
+            "avatar":format!("{}fixture.png", webview::ORIGIN), "text":"Test"
+        }))
         .unwrap(),
     )?;
     until(app, events, |a| a.active && a.expires.is_none()).context("Shorts")?;
@@ -655,6 +660,30 @@ fn youtube(app: &mut App, events: &mpsc::Receiver<Event>) -> Result<()> {
     let portrait = eval(&app.overlay, size)?;
     println!("Shorts {portrait}");
     assert!(portrait[0].as_f64().unwrap() >= 200. && portrait[0].as_f64() < portrait[1].as_f64());
+    app.change(Change::Scale(1.5))?;
+    unsafe {
+        let dpi = GetDpiForWindow(app.desktop.overlay) as i32;
+        SetWindowPos(
+            app.desktop.overlay,
+            None,
+            0,
+            0,
+            1920 * dpi / 96,
+            1080 * dpi / 96,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )?;
+    }
+    app.overlay.resize()?;
+    until(app, events, |a| {
+        eval(&a.overlay, "innerHeight===1080 && avatar.naturalWidth>0").unwrap() == true
+    })?;
+    assert_eq!(
+        eval(
+            &app.overlay,
+            "byId('text').clientHeight >= byId('text').scrollHeight"
+        )?,
+        true
+    );
     app.action(Action::Quieter)?;
     app.change(Change::Format(Format::Landscape))?;
     until(app, events, |a| {
@@ -680,6 +709,12 @@ fn youtube(app: &mut App, events: &mpsc::Receiver<Event>) -> Result<()> {
     until(app, events, |a| {
         eval(&a.overlay, "byId('text').textContent").unwrap() == "Nouveau"
     })?;
+    app.show(
+        media::parse(r#"{"type":"play_media","url":"https://youtu.be/M7lc1UVf-VE"}"#).unwrap(),
+    )?;
+    until(app, events, |a| a.active && a.expires.is_none())?;
+    app.post(json!({"frameFailed":true}))?;
+    until(app, events, |a| !a.active)?;
     Ok(())
 }
 
@@ -861,7 +896,7 @@ async fn livechat_relay() -> Result<()> {
                 client.emit('messageCreate',{...msg,id:'123',content:'!livechat Salut 👋'});
                 client.emit('messageDelete',{id:'123'});
                 client.emit('messageCreate',{...msg,id:'124',content:'Regarde https://youtu.be/M7lc1UVf-VE?t=30 ici'});
-                client.emit('messageCreate',{...msg,id:'125',content:'!livechat Pièce jointe',
+                client.emit('messageCreate',{...msg,id:'125',content:'Pièce jointe',
                     attachments:new Map([['1',{url:'https://example.org/movie',contentType:'video/mp4'}]])});
                 client.emit('shardDisconnect');
             });
@@ -887,6 +922,7 @@ async fn livechat_relay() -> Result<()> {
             (0 | 6, Event::Connection(Connection::Discord(false)))
             | (1, Event::Connection(Connection::Discord(true))) => (),
             (2, Event::Message) => {
+                bus.message_received();
                 let chat = bus.latest().unwrap();
                 assert_eq!(chat.message_id.as_deref(), Some("123"));
                 assert_eq!(
@@ -896,12 +932,16 @@ async fn livechat_relay() -> Result<()> {
             }
             (3, Event::Delete(id)) => assert_eq!(id, "123"),
             (4, Event::Message) => {
+                bus.message_received();
                 let chat = bus.latest().unwrap();
                 assert_eq!(chat.text, "Regarde ici");
                 assert!(matches!(chat.media, Some(Media::YouTube { start: 30, .. })));
             }
             (5, Event::Message) => {
-                assert!(matches!(bus.latest().unwrap().media, Some(Media::Video(_))))
+                bus.message_received();
+                let chat = bus.latest().unwrap();
+                assert_eq!(chat.text, "Pièce jointe");
+                assert!(matches!(chat.media, Some(Media::Video(_))))
             }
             _ => anyhow::bail!("Événement du bot inattendu à l’index {i}"),
         }
