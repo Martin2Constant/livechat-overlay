@@ -73,11 +73,14 @@ pub struct App {
     cache: PathBuf,
     cache_marker: PathBuf,
     clean_at: Option<Instant>,
+    cleaning: Option<Instant>,
+    view: u64,
     media_pending: bool,
     settings: Settings,
     revision: u64,
     save_at: Option<Instant>,
-    save_error: bool,
+    load_failed: bool,
+    unsaved: bool,
     connection: Connection,
     token: Option<String>,
     announced: bool,
@@ -93,6 +96,7 @@ pub struct App {
     active: bool,
     message_id: Option<String>,
     short: bool,
+    sound: bool,
     resolving: Option<JoinHandle<()>>,
     expires: Option<Instant>,
     loading: bool,
@@ -112,7 +116,7 @@ impl App {
         let desktop = Desktop::new(bus.clone(), test)?;
         let env = webview::environment(&cache)
             .context("Vérifiez l’installation du runtime Microsoft Edge WebView2.")?;
-        let overlay = View::new(&env, desktop.overlay, Page::Overlay, bus.clone(), None)?;
+        let overlay = View::new(&env, desktop.overlay, Page::Overlay(0), bus.clone(), None)?;
         Ok(Self {
             overlay,
             config: None,
@@ -124,8 +128,11 @@ impl App {
             cache,
             cache_marker,
             clean_at: Some(clean_at),
+            cleaning: None,
+            view: 0,
             media_pending: false,
-            save_error: settings.is_err(),
+            load_failed: settings.is_err(),
+            unsaved: false,
             settings: settings.unwrap_or_default(),
             revision: 0,
             save_at: None,
@@ -144,6 +151,7 @@ impl App {
             active: false,
             message_id: None,
             short: false,
+            sound: false,
             resolving: None,
             expires: Some(Instant::now() + Duration::from_secs(30)),
             loading: false,
@@ -178,6 +186,8 @@ impl App {
         eprintln!("[Overlay] {reason}, relance de la vue");
         self.clear();
         self.ready = false;
+        self.view += 1;
+        self.cleaning = None;
         // Le rappel d’un nettoyage en cours peut être perdu avec le moteur.
         self.clean_at
             .get_or_insert_with(|| Instant::now() + cache::RETRY);
@@ -201,7 +211,7 @@ impl App {
             let view = View::new(
                 &env,
                 self.desktop.overlay,
-                Page::Overlay,
+                Page::Overlay(self.view),
                 self.bus.clone(),
                 None,
             )?;
@@ -261,19 +271,31 @@ impl App {
     }
 
     fn status(&self, message: &str) -> Result<()> {
-        if self.save_error {
+        if self.load_failed || self.unsaved {
             self.config_post(json!({"error":true, "status":"Réglages non enregistrés. Vérifiez le fichier settings.json."}))
         } else {
             self.config_post(json!({"status":message}))
         }
     }
 
+    /// Reprend un fichier illisible au démarrage puis réparé, au lieu de l’écraser.
+    fn reload(&mut self) {
+        if self.load_failed
+            && let Ok(saved) = Settings::load(&self.path)
+        {
+            self.settings.adopt(saved);
+            self.load_failed = false;
+        }
+    }
+
     pub fn flush(&mut self) -> Result<()> {
-        if self.save_at.take().is_some() || self.save_error {
+        self.reload();
+        if self.save_at.take().is_some() || self.unsaved {
+            self.unsaved = true;
             self.settings
                 .save(&self.path)
                 .context("Impossible d’enregistrer les réglages")?;
-            self.save_error = false;
+            self.unsaved = false;
         }
         Ok(())
     }
@@ -281,9 +303,9 @@ impl App {
     pub fn tick(&mut self) -> Result<Option<Instant>> {
         let now = Instant::now();
         if self.save_at.is_some_and(|t| t <= now) {
-            self.save_error = self.flush().is_err();
+            let failed = self.flush().is_err();
             self.status("Réglages enregistrés.")?;
-            if self.save_error {
+            if failed {
                 self.post(json!({"osd":"ÉCHEC DE L’ENREGISTREMENT"}))?;
             }
         }
@@ -296,6 +318,10 @@ impl App {
                 self.stop()?;
             }
         }
+        // Sans réponse de WebView2, abandonner pour ne pas retenir les médias.
+        if self.cleaning.is_some_and(|t| t <= now) {
+            self.handle(Event::CacheCleared(false))?;
+        }
         // Attendre la fin du nettoyage et traiter les commandes d’arrêt déjà reçues.
         if self.recover_at.is_some_and(|t| t <= now) {
             self.recover()?;
@@ -306,7 +332,7 @@ impl App {
                 self.show(chat)?;
             }
         }
-        let mut next = [self.save_at, self.expires, self.recover_at]
+        let mut next = [self.save_at, self.expires, self.recover_at, self.cleaning]
             .into_iter()
             .flatten()
             .min();
@@ -316,6 +342,8 @@ impl App {
         {
             if due <= now {
                 self.clean_at = None;
+                self.cleaning = Some(now + cache::TIMEOUT);
+                next = Some(next.map_or(now + cache::TIMEOUT, |t| t.min(now + cache::TIMEOUT)));
                 if cache::clear(&self.overlay.core, self.bus.clone()).is_err() {
                     self.bus.send(Event::CacheCleared(false));
                 }
@@ -335,6 +363,7 @@ impl App {
     }
 
     fn action(&mut self, action: Action) -> Result<()> {
+        self.reload();
         let step = |v: f64, up| ((v * 100.0).round() + if up { 10.0 } else { -10.0 }) / 100.0;
         let s = &self.settings;
         let (change, label, level) = match action {
@@ -402,6 +431,7 @@ impl App {
     }
 
     fn form(&mut self, data: Value) -> Result<()> {
+        self.reload();
         match data.as_str() {
             Some("ready") => {
                 self.revision = 0;
@@ -454,6 +484,7 @@ impl App {
         self.active = false;
         self.message_id = None;
         self.short = false;
+        self.sound = false;
         self.expires = None;
         self.loading = false;
         self.instagram = None;
@@ -486,6 +517,11 @@ impl App {
     }
 
     fn error(&mut self, message: &str) -> Result<()> {
+        // Un son ne doit rien afficher, même en cas d’échec.
+        if self.sound {
+            eprintln!("[Son] {message}");
+            return self.stop();
+        }
         self.notice("MÉDIA", message, 5)
     }
 
@@ -496,12 +532,14 @@ impl App {
         self.active = true;
         self.message_id = chat.message_id.take();
         let media = chat.media.take();
+        self.sound = chat.sound;
         self.short = matches!(media, Some(Media::YouTube { portrait: true, .. }));
         self.timer(30, true);
         let mut data = layout(&self.settings, self.short);
         data["id"] = json!(id);
         data["show"] = json!(chat);
-        data["active"] = json!(true);
+        data["active"] = json!(!self.sound);
+        data["sound"] = json!(self.sound);
         match media {
             None => self.timer(10, false),
             Some(Media::Invalid) => return self.error("Adresse du média invalide"),
@@ -558,6 +596,8 @@ impl App {
                 if !cfg!(debug_assertions) {
                     if autorun::migrate(&self.path).is_err() {
                         self.post(json!({"osd":"ÉCHEC DU TRANSFERT DU DÉMARRAGE WINDOWS"}))?;
+                    } else if autorun::enable_by_default(&self.path).is_err() {
+                        self.post(json!({"osd":"DÉMARRAGE AVEC WINDOWS NON ACTIVÉ"}))?;
                     }
                     if self.config.is_some() {
                         self.login_state()?;
@@ -623,7 +663,7 @@ impl App {
                 }
                 self.refresh()?;
             }
-            Event::Browser(Page::Overlay, data) => self.player(data)?,
+            Event::Browser(Page::Overlay(view), data) if view == self.view => self.player(data)?,
             Event::Browser(Page::Config, data) => self.form(data)?,
             Event::Browser(Page::Instagram(id), value)
                 if id == self.id && self.instagram.is_some() =>
@@ -643,8 +683,13 @@ impl App {
                 self.config = None;
                 self.desktop.hide_settings();
             }
-            Event::Failed(Page::Overlay) => self.failed("Moteur WebView2 arrêté"),
+            Event::Failed(Page::Overlay(view)) if view == self.view => {
+                self.failed("Moteur WebView2 arrêté")
+            }
+            // Signal tardif d’une vue déjà remplacée.
+            Event::Browser(Page::Overlay(_), _) | Event::Failed(Page::Overlay(_)) => {}
             Event::CacheCleared(ok) => {
+                self.cleaning = None;
                 if self.clean_at.is_some() {
                     return Ok(());
                 }

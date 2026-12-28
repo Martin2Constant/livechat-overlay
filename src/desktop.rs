@@ -2,7 +2,7 @@ use crate::{
     Bus, Event,
     tray::{Action, Tray},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::cell::RefCell;
 use windows::{
     Win32::{
@@ -24,6 +24,7 @@ pub struct Desktop {
     pub stop: HWND,
     instance: HINSTANCE,
     icon: HICON,
+    small: HICON,
 }
 
 struct Handler {
@@ -35,6 +36,37 @@ struct Handler {
 
 thread_local! {
     static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
+}
+
+const ICON: &[u8] = include_bytes!("../assets/icon.ico");
+
+/// Choisit dans le fichier .ico l’image de la taille demandée, sinon la suivante plus grande.
+fn icon_image(ico: &[u8], wanted: i32) -> Option<(i32, &[u8])> {
+    let count = u16::from_le_bytes(ico.get(4..6)?.try_into().ok()?) as usize;
+    let (size, entry) = ico
+        .get(6..6 + count * 16)?
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|entry| {
+            (
+                if entry[0] == 0 {
+                    256
+                } else {
+                    i32::from(entry[0])
+                },
+                entry,
+            )
+        })
+        .min_by_key(|(size, _)| (*size < wanted, (size - wanted).abs()))?;
+    let field = |i: usize| Some(u32::from_le_bytes(entry[i..i + 4].try_into().ok()?) as usize);
+    let start = field(12)?;
+    Some((size, ico.get(start..start + field(8)?)?))
+}
+
+fn load_icon(size: i32) -> Result<HICON> {
+    let (_, image) = icon_image(ICON, size).context("Icône illisible")?;
+    Ok(unsafe { CreateIconFromResourceEx(image, true, 0x30000, size, size, LR_DEFAULTCOLOR)? })
 }
 
 fn primary() -> Result<MONITORINFO> {
@@ -54,15 +86,17 @@ impl Desktop {
         unsafe {
             let instance = GetModuleHandleW(None)?.into();
             let cursor = LoadCursorW(None, IDC_ARROW)?;
-            let icon = CreateIconFromResourceEx(
-                include_bytes!("../icon.png"),
-                true,
-                0x30000,
-                32,
-                32,
-                LR_DEFAULTCOLOR,
-            )?;
-            let class = WNDCLASSW {
+            let icon = load_icon(GetSystemMetrics(SM_CXICON))?;
+            let small = match load_icon(GetSystemMetrics(SM_CXSMICON)) {
+                Ok(small) => small,
+                Err(error) => {
+                    let _ = DestroyIcon(icon);
+                    return Err(error);
+                }
+            };
+            let class = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                hIconSm: small,
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance,
                 hIcon: icon,
@@ -70,9 +104,10 @@ impl Desktop {
                 lpszClassName: CLASS,
                 ..Default::default()
             };
-            if RegisterClassW(&class) == 0 {
+            if RegisterClassExW(&class) == 0 {
                 let error = Error::from_thread();
                 let _ = DestroyIcon(icon);
+                let _ = DestroyIcon(small);
                 return Err(error.into());
             }
             let mut desktop = Self {
@@ -81,6 +116,7 @@ impl Desktop {
                 stop: HWND::default(),
                 instance,
                 icon,
+                small,
             };
             let monitor = primary()?;
             let screen = monitor.rcMonitor;
@@ -141,7 +177,7 @@ impl Desktop {
             let tray = if test {
                 None
             } else {
-                Some(Tray::new(desktop.config, icon)?)
+                Some(Tray::new(desktop.config, small)?)
             };
             HANDLER.set(Some(Handler {
                 bus,
@@ -256,6 +292,7 @@ impl Drop for Desktop {
             }
             let _ = UnregisterClassW(CLASS, Some(self.instance));
             let _ = DestroyIcon(self.icon);
+            let _ = DestroyIcon(self.small);
         }
     }
 }
@@ -346,6 +383,24 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     } else {
         unsafe { DefWindowProcW(hwnd, msg, w, l) }
     }
+}
+
+#[test]
+fn icon_has_an_image_for_each_scale() -> Result<()> {
+    for (wanted, found) in [
+        (16, 16),
+        (20, 20),
+        (28, 32),
+        (32, 32),
+        (56, 64),
+        (96, 256),
+        (512, 256),
+    ] {
+        assert_eq!(icon_image(ICON, wanted).map(|(size, _)| size), Some(found));
+        unsafe { DestroyIcon(load_icon(wanted)?)? };
+    }
+    assert!(icon_image(&ICON[..50], 16).is_none());
+    Ok(())
 }
 
 #[test]

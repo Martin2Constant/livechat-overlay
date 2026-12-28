@@ -14,12 +14,16 @@ pub struct Chat {
     pub text: String,
     pub avatar: Option<String>,
     pub media: Option<Media>,
+    /// Jouer le son sans rien afficher.
+    #[serde(skip)]
+    pub sound: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum Media {
     Image(String),
     Video(String),
+    Audio(String),
     YouTube {
         id: String,
         start: u64,
@@ -60,10 +64,42 @@ pub fn parse_value(data: &Value) -> Option<Chat> {
         Value::String(s) => Some(classify_url(s, data["contentType"].as_str(), false)),
         _ => Some(Media::Invalid),
     };
+    let mut sound = false;
+    if text.split_whitespace().any(is_sound_mark) {
+        sound = true;
+        text = text
+            .split_whitespace()
+            .filter(|word| !is_sound_mark(word))
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
     let text: String = text.chars().take(4000).collect();
     if media.is_none() && text.trim().is_empty() {
         return None;
     }
+    let media = media.or_else(|| {
+        text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>'))
+            .find_map(|word| {
+                let link = word
+                    .rsplit_once("](")
+                    .map_or(word, |(_, url)| url)
+                    .trim_start_matches(['(', '[', '"', '«', '*'])
+                    .trim_end_matches(['.', ',', ')', ']', '!', '?', '"', '»', '*', ';']);
+                if !link.contains("://") {
+                    return None;
+                }
+                match classify_url(link, None, true) {
+                    Media::Invalid => None,
+                    media => Some(media),
+                }
+            })
+    });
+    // YouTube impose un lecteur visible. Images, GIF et erreurs n’ont pas de son à jouer.
+    let sound = match media {
+        Some(Media::Audio(_)) => true,
+        Some(Media::Video(_) | Media::Twitter(_) | Media::TikTok(_) | Media::Instagram(_)) => sound,
+        _ => false,
+    };
     Some(Chat {
         message_id: message_id(data).map(str::to_owned),
         author: data["author"]
@@ -73,25 +109,14 @@ pub fn parse_value(data: &Value) -> Option<Chat> {
             .take(200)
             .collect(),
         avatar: data["avatar"].as_str().and_then(safe_url).map(Into::into),
-        media: media.or_else(|| {
-            text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>'))
-                .find_map(|word| {
-                    let link = word
-                        .rsplit_once("](")
-                        .map_or(word, |(_, url)| url)
-                        .trim_start_matches(['(', '[', '"', '«', '*'])
-                        .trim_end_matches(['.', ',', ')', ']', '!', '?', '"', '»', '*', ';']);
-                    if !link.contains("://") {
-                        return None;
-                    }
-                    match classify_url(link, None, true) {
-                        Media::Invalid => None,
-                        media => Some(media),
-                    }
-                })
-        }),
+        media,
         text,
+        sound,
     })
+}
+
+fn is_sound_mark(word: &str) -> bool {
+    word.eq_ignore_ascii_case("!son")
 }
 
 pub fn safe_url(raw: &str) -> Option<Url> {
@@ -212,6 +237,9 @@ fn classify_url(raw: &str, content_type: Option<&str>, inline: bool) -> Media {
         if kind.eq_ignore_ascii_case("video") {
             return Media::Video(url.into());
         }
+        if kind.eq_ignore_ascii_case("audio") {
+            return Media::Audio(url.into());
+        }
         if kind.eq_ignore_ascii_case("image") {
             return Media::Image(url.into());
         }
@@ -281,6 +309,7 @@ fn classify_url(raw: &str, content_type: Option<&str>, inline: bool) -> Media {
         .to_ascii_lowercase();
     match extension.as_str() {
         "mp4" | "webm" | "ogg" | "mov" | "m4v" => Media::Video(url.into()),
+        "mp3" | "wav" | "m4a" | "aac" | "flac" | "opus" | "oga" => Media::Audio(url.into()),
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "bmp" | "apng" => {
             Media::Image(url.into())
         }
@@ -510,6 +539,43 @@ mod tests {
                 .unwrap();
         assert_eq!(chat.media, Some(Media::Video(url.into())));
         assert_eq!(chat.text, "Une pièce jointe");
+    }
+
+    #[test]
+    fn sounds_play_without_display() {
+        let parse = |url: &str, text: &str, mime: Option<&str>| {
+            parse_value(&json!({"type":"play_media","url":url,"text":text,"contentType":mime}))
+                .unwrap()
+        };
+        for (url, mime) in [
+            ("https://example.com/a.MP3?hm=ab", None),
+            ("https://example.com/voice-message.ogg", Some("audio/ogg")),
+            ("https://example.com/a", Some("audio/mpeg; charset=x")),
+        ] {
+            let chat = parse(url, "", mime);
+            assert_eq!(chat.media, Some(Media::Audio(url.into())));
+            assert!(chat.sound);
+        }
+        // L’ancien bot place le premier mot dans url, quel que soit l’ordre choisi.
+        let link = "https://x.com/name/status/123";
+        for (url, text) in [
+            (link, "!son"),
+            ("!son", link),
+            ("!SON", &format!("ici {link}")),
+        ] {
+            let chat = parse(url, text, None);
+            assert_eq!(chat.media, Some(Media::Twitter("123".into())), "{url}");
+            assert!(chat.sound && !chat.text.contains('!'), "{url}");
+        }
+        assert!(!parse(link, "son chien", None).sound);
+        for url in [
+            "https://youtu.be/M7lc1UVf-VE",
+            "https://example.com/a.png",
+            "http://127.0.0.1/a.mp3",
+        ] {
+            assert!(!parse(url, "!son", None).sound, "{url}");
+        }
+        assert!(parse_value(&json!({"type":"play_media","url":"!son"})).is_none());
     }
 
     #[test]

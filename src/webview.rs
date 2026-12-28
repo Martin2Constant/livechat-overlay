@@ -23,7 +23,8 @@ const PLAYER_POLICY: &str = " https://www.youtube.com https://s.ytimg.com; img-s
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page {
-    Overlay,
+    /// Le numéro distingue la vue actuelle de celles qu’elle a remplacées.
+    Overlay(u64),
     Config,
     Instagram(u64),
 }
@@ -32,10 +33,16 @@ fn asset(page: Page, uri: &str) -> Option<(&'static str, &'static [u8])> {
     let html = "text/html";
     let js = "text/javascript";
     match (page, uri.strip_prefix(ORIGIN)?) {
-        (Page::Overlay, "") => Some((html, include_bytes!("../ui/overlay.html"))),
-        (Page::Overlay, "player.js") => Some((js, include_bytes!("../ui/player.js"))),
+        (Page::Overlay(_), "") => Some((html, include_bytes!("../ui/overlay.html"))),
+        (Page::Overlay(_), "player.js") => Some((js, include_bytes!("../ui/player.js"))),
         #[cfg(test)]
-        (Page::Overlay, "fixture.png") => Some(("image/png", include_bytes!("../icon.png"))),
+        (Page::Overlay(_), "fixture.png") => {
+            Some(("image/png", include_bytes!("../assets/icon.png")))
+        }
+        #[cfg(test)]
+        (Page::Overlay(_), "silence.wav") => {
+            Some(("audio/wav", include_bytes!("../test/silence.wav")))
+        }
         (Page::Config, "settings") => Some((html, include_bytes!("../ui/settings.html"))),
         (Page::Config, "form.js") => Some((js, include_bytes!("../ui/form.js"))),
         _ => None,
@@ -87,7 +94,7 @@ impl View {
         instagram: Option<String>,
     ) -> Result<Self> {
         let uri = match page {
-            Page::Overlay => ORIGIN.to_owned(),
+            Page::Overlay(_) => ORIGIN.to_owned(),
             Page::Config => format!("{ORIGIN}settings"),
             Page::Instagram(_) => instagram.context("Adresse Instagram manquante")?,
         };
@@ -123,7 +130,7 @@ impl View {
             view.controller
                 .cast::<ICoreWebView2Controller4>()?
                 .SetAllowExternalDrop(false)?;
-            if page == Page::Overlay {
+            if matches!(page, Page::Overlay(_)) {
                 view.controller
                     .cast::<ICoreWebView2Controller2>()?
                     .SetDefaultBackgroundColor(COREWEBVIEW2_COLOR::default())?;
@@ -256,7 +263,7 @@ impl View {
                 &HSTRING::from(format!("{ORIGIN}*")),
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
             )?;
-            if page == Page::Overlay {
+            if matches!(page, Page::Overlay(_)) {
                 for kind in [
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
@@ -286,7 +293,7 @@ impl View {
                         Some((mime, bytes)) => (200, w!("OK"), mime, bytes),
                         None => (404, w!("Not Found"), "text/plain", &b""[..]),
                     };
-                    let policy = if page == Page::Overlay {
+                    let policy = if matches!(page, Page::Overlay(_)) {
                         PLAYER_POLICY
                     } else {
                         ""
@@ -361,7 +368,7 @@ const INSTAGRAM: &str = r#"
 
 #[test]
 fn views_have_separate_embedded_assets() {
-    assert!(asset(Page::Overlay, ORIGIN).is_some());
+    assert!(asset(Page::Overlay(0), ORIGIN).is_some());
     for path in [
         "settings",
         "form.js",
@@ -369,10 +376,10 @@ fn views_have_separate_embedded_assets() {
         "../Cargo.toml",
         "%2e%2e/.git/config",
     ] {
-        assert!(asset(Page::Overlay, &format!("{ORIGIN}{path}")).is_none());
+        assert!(asset(Page::Overlay(0), &format!("{ORIGIN}{path}")).is_none());
     }
     assert!(asset(Page::Config, ORIGIN).is_none());
     assert!(asset(Page::Instagram(0), ORIGIN).is_none());
-    assert!(asset(Page::Overlay, "http://example.org/").is_none());
+    assert!(asset(Page::Overlay(0), "http://example.org/").is_none());
     assert!(HEADERS.contains("frame-ancestors 'none'"));
 }

@@ -314,6 +314,7 @@ fn desktop_smoke() -> Result<()> {
         text: String::new(),
         avatar: None,
         media: Some(Media::Image(format!("{}fixture.png", webview::ORIGIN))),
+        sound: false,
     })?;
     until(&mut app, &rx, |a| !a.loading && a.active).context("Image")?;
     assert_eq!(eval(&app.overlay, "media.firstChild.naturalWidth")?, 256);
@@ -404,6 +405,97 @@ fn view_recovers_after_a_crash_or_a_freeze() -> Result<()> {
         eval(&a.overlay, "byId('text').textContent").unwrap() == "Encore"
     })?;
     app.stop()
+}
+
+#[test]
+#[ignore = "Bureau Windows interactif et WebView2"]
+fn late_signals_and_repaired_settings() -> Result<()> {
+    let (mut app, rx) = desktop()?;
+    until(&mut app, &rx, |a| a.ready && a.clean_at.is_some())?;
+
+    // Quitter sans rien modifier laisse intact un fichier réparé entre-temps.
+    let repaired = r#"{"volume":0.42,"positionIndex":1}"#;
+    app.settings = Settings::default();
+    app.load_failed = true;
+    std::fs::write(&app.path, "{")?;
+    app.flush()?;
+    assert!(app.load_failed);
+    std::fs::write(&app.path, repaired)?;
+    app.flush()?;
+    assert_eq!(std::fs::read_to_string(&app.path)?, repaired);
+    // Une modification part des réglages réparés.
+    app.settings = Settings::default();
+    app.load_failed = true;
+    app.action(Action::Louder)?;
+    app.flush()?;
+    let saved = Settings::load(&app.path)?;
+    assert_eq!((saved.volume, saved.position_index), (0.52, 1));
+
+    // Un nettoyage sans réponse finit par libérer le média en attente.
+    app.clean_at = None;
+    app.cleaning = Some(Instant::now() + Duration::from_secs(1));
+    app.bus.receive(socket::Event::Message(
+        r#"{"type":"play_media","text":"Attente"}"#.into(),
+    ));
+    until(&mut app, &rx, |a| a.media_pending)?;
+    assert!(!app.active);
+    until(&mut app, &rx, |a| a.active).context("Média libéré")?;
+    assert!(app.cleaning.is_none() && app.clean_at.is_some());
+
+    // Le « ready » d’une vue remplacée ne doit pas consommer le message en attente.
+    let old = app.view;
+    app.failed("Test");
+    app.bus.receive(socket::Event::Message(
+        r#"{"type":"play_media","text":"Conservé"}"#.into(),
+    ));
+    app.handle(Event::Browser(Page::Overlay(old), json!("ready")))?;
+    app.handle(Event::Failed(Page::Overlay(old)))?;
+    assert!(!app.ready);
+    until(&mut app, &rx, |a| a.active).context("Vue relancée")?;
+    until(&mut app, &rx, |a| {
+        eval(&a.overlay, "byId('text').textContent").unwrap() == "Conservé"
+    })?;
+    app.stop()
+}
+
+#[test]
+#[ignore = "Bureau Windows interactif et WebView2"]
+fn sound_plays_with_nothing_on_screen() -> Result<()> {
+    let (mut app, rx) = desktop()?;
+    until(&mut app, &rx, |a| a.ready && a.clean_at.is_some())?;
+    let chat = |file: &str| Chat {
+        message_id: None,
+        author: "Alice".into(),
+        text: "Légende".into(),
+        avatar: None,
+        media: Some(Media::Audio(format!("{}{file}", webview::ORIGIN))),
+        sound: true,
+    };
+    app.show(chat("silence.wav"))?;
+    until(&mut app, &rx, |a| {
+        a.active
+            && a.expires.is_none()
+            && eval(
+                &a.overlay,
+                "media.querySelector('audio')?.currentTime > 0.2",
+            )
+            .unwrap()
+                == true
+    })
+    .context("Lecture du son")?;
+    assert_eq!(eval(&app.overlay, "widget.hidden")?, true);
+    assert!(!unsafe { IsWindowVisible(app.desktop.stop) }.as_bool());
+    app.change(Change::Volume(0.4))?;
+    until(&mut app, &rx, |a| {
+        eval(&a.overlay, "media.querySelector('audio').volume").unwrap() == 0.4
+    })?;
+    until(&mut app, &rx, |a| !a.active).context("Fin du son")?;
+    // Un échec reste discret lui aussi.
+    app.show(chat("absent.wav"))?;
+    until(&mut app, &rx, |a| !a.active).context("Son introuvable")?;
+    assert!(app.expires.is_none());
+    assert_eq!(eval(&app.overlay, "widget.hidden")?, true);
+    Ok(())
 }
 
 #[test]
@@ -684,7 +776,7 @@ fn web_playback(url: &str) -> Result<()> {
     let end = Instant::now() + Duration::from_secs(52);
     while Instant::now() < end && app.active {
         for event in rx.try_iter() {
-            if matches!(event, Event::Browser(Page::Overlay, ref e) if e["event"]=="bounds") {
+            if matches!(event, Event::Browser(Page::Overlay(_), ref e) if e["event"]=="bounds") {
                 continue;
             }
             app.handle(event)?;

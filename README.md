@@ -19,6 +19,10 @@ L’application est portable. Si vous avez déjà `livechat-overlay.exe`, passez
 
 La fermeture de la configuration laisse l’overlay actif. Pour arrêter le contenu, cliquez sur la croix ou appuyez sur **Ctrl + Alt + X**. Pour fermer l’application, faites un clic droit sur l’icône et choisissez **Quitter**.
 
+### Démarrage avec Windows
+
+Au premier lancement, l’application s’inscrit au démarrage de Windows. Pour l’éviter, décochez **Lancer à l’ouverture de session Windows** dans la configuration. Ce choix est définitif, l’application ne réactive jamais l’option d’elle-même. Un refus déjà enregistré dans l’ancienne version ou dans les applications de démarrage de Windows est respecté.
+
 ### Passage depuis la version Electron
 
 Fermez l’ancienne version avant de lancer celle-ci, sinon les deux clients peuvent recevoir le même message et se disputer les raccourcis. Les réglages existants sont relus dans `%APPDATA%\livechat-overlay\settings.json`. Les changements s’appliquent en direct et sont enregistrés après une courte pause. Un fichier JSON illisible est préservé. En cas d’erreur persistante, sauvegardez ce fichier et corrigez-le ou renommez-le, application fermée.
@@ -31,7 +35,7 @@ Le transfert respecte les désactivations dans Windows et dans les anciens régl
 
 Environ 15 secondes après son lancement, puis toutes les six heures, l’application optimisée consulte la dernière release GitHub du dépôt. Si son tag est plus récent que la version installée, une fenêtre propose trois choix.
 
-- **Oui** ouvre dans le navigateur le fichier `.exe` de la release, sinon le `.zip`, sinon sa page. Quittez ensuite l’application et remplacez l’ancien fichier. Les réglages sont conservés.
+- **Oui** ouvre dans le navigateur le fichier `livechat-overlay.exe` de la release, sinon le `.zip`, sinon sa page. Quittez ensuite l’application et remplacez l’ancien fichier. Les réglages sont conservés.
 - **Non** ignore cette version. La suivante sera proposée.
 - **Annuler** reporte la proposition au prochain lancement.
 
@@ -59,6 +63,10 @@ Avec la [version synchronisée du bot Livechat](https://github.com/Martin2Consta
 | `!livechat Bonjour les amis` | Texte seul |
 | `!livechat Voici la vidéo` avec des pièces jointes | Première image ou vidéo admissible avec la légende |
 | `!livechat https://giphy.com/gifs/confused-YsTs5ltWtEhnq` | GIF intégré |
+| `!livechat` avec un fichier audio, ou un lien direct vers un `.mp3` | Son seul, rien ne s’affiche |
+| `!livechat !son https://x.com/…/status/…` | Son de la vidéo, sans image ni légende |
+
+Un son ne montre ni pseudo, ni légende, ni croix, même en cas d’échec. Arrêtez-le avec **Ctrl + Alt + X**. `!son` fonctionne avec les vidéos directes, Twitter/X, TikTok et Instagram. YouTube exige un lecteur visible, donc `!son` y est sans effet. L’envoi d’un fichier audio en pièce jointe suppose que le bot le relaie.
 
 L’ancienne version du bot nécessite toujours la commande. L’overlay reconstitue le texte si le premier mot a été placé dans `url`. Il peut retrouver un média connu au milieu du texte en l’absence de pièce jointe. Une page web ordinaire n’est pas un média lisible.
 
@@ -109,6 +117,8 @@ L’overlay vide le cache disque WebView2 au premier moment libre puis chaque se
 
 Si un média arrive pendant le nettoyage, la lecture attend la fin de l’opération, même en cas d’échec. En cas d’envois successifs, seul le dernier est retenu. Sa suppression dans Discord, la commande d’arrêt ou un aperçu annulent la lecture en attente.
 
+Le logo se trouve dans `assets/`. `icon.svg` est le dessin principal et `icon-small.svg` sa version simplifiée pour les tailles de 24 pixels et moins. `icon.ico` réunit toutes les tailles, incorporées à l’exécutable par `build.rs`.
+
 Le workflow Windows vérifie le formatage, Clippy, les tests hors ligne et la compilation optimisée. Seules les exécutions déclenchées par un push publient l’archive.
 
 Rust gère Win32, les raccourcis, la zone de notification, la connexion au bot, les réglages, la résolution des liens et le cycle de vie des médias. Les fichiers de `ui/` sont incorporés à l’exécutable. WebView2 affiche le HTML et les deux adaptateurs JavaScript relient le DOM et l’API du lecteur aux commandes Rust. Une origine virtuelle interceptée en mémoire fournit le contexte du lecteur sans ouvrir de serveur HTTP local. Seules les demandes vidéo vers `video.twimg.com` reçoivent un en-tête `Referer` vide.
@@ -119,7 +129,7 @@ L’overlay repasse au premier plan toutes les cinq secondes sans prendre le foc
 
 1. Augmentez `version` dans `Cargo.toml`, puis lancez `cargo check` pour mettre à jour `Cargo.lock`.
 2. Compilez avec `cargo build --release --locked`, ou récupérez l’archive du workflow Windows.
-3. Créez une release GitHub dont le tag est ce numéro, par exemple `3.0.0`, et joignez `livechat-overlay.exe`. Sa description apparaît dans la fenêtre de mise à jour.
+3. Créez une release GitHub dont le tag est ce numéro, par exemple `3.0.0`, et joignez un seul exécutable x64, nommé exactement `livechat-overlay.exe`. Les autres `.exe` et les fichiers vides sont ignorés. Sa description apparaît dans la fenêtre de mise à jour.
 
 Le tag doit correspondre à la version compilée. S’il est plus élevé, l’application proposera sans fin la version déjà installée.
 
@@ -140,6 +150,8 @@ cargo test --locked tray_smoke -- --ignored
 cargo test --locked cache_during_playback_requests -- --ignored
 cargo test --locked view_recovers_after_a_crash_or_a_freeze -- --ignored
 cargo test --locked overlay_returns_to_the_front -- --ignored
+cargo test --locked late_signals_and_repaired_settings -- --ignored
+cargo test --locked sound_plays_with_nothing_on_screen -- --ignored
 cargo test --locked gif_playback -- --ignored
 cargo test --locked twitter_playback -- --ignored
 cargo test --locked youtube_playback -- --ignored
